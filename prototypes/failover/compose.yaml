@@ -1,0 +1,26 @@
+name: pgha-proto${CLUSTER:-1}
+x-node: &node
+  build: .
+  image: pgha-proto
+  init: true
+  cap_add: [NET_ADMIN]
+  # Give up on a silent connection after about 3 seconds instead of 15 minutes.
+  # Otherwise TCP backs off during a network cut and the link stays dead for
+  # just as long after it heals, so etcd cannot elect a leader.
+  sysctls: {net.ipv4.tcp_retries2: "${TCP_RETRIES:-3}"}
+services:
+  n1:
+    <<: *node
+    hostname: n1
+    environment: {NODE: n1, MEMBERS: "n1,n2,n3", PGHA_UNSAFE_ASYNC: "${PGHA_UNSAFE_ASYNC:-}", PGHA_UNSAFE_NOVOTE: "${PGHA_UNSAFE_NOVOTE:-}", ETCD_LOG: "${ETCD_LOG:-error}"}
+    ports: ["127.0.0.1:15${CLUSTER:-1}31:5432"]
+  n2:
+    <<: *node
+    hostname: n2
+    environment: {NODE: n2, MEMBERS: "n1,n2,n3", PGHA_UNSAFE_ASYNC: "${PGHA_UNSAFE_ASYNC:-}", PGHA_UNSAFE_NOVOTE: "${PGHA_UNSAFE_NOVOTE:-}", ETCD_LOG: "${ETCD_LOG:-error}"}
+    ports: ["127.0.0.1:15${CLUSTER:-1}32:5432"]
+  n3:
+    <<: *node
+    hostname: n3
+    environment: {NODE: n3, MEMBERS: "n1,n2,n3", PGHA_UNSAFE_ASYNC: "${PGHA_UNSAFE_ASYNC:-}", PGHA_UNSAFE_NOVOTE: "${PGHA_UNSAFE_NOVOTE:-}", ETCD_LOG: "${ETCD_LOG:-error}"}
+    ports: ["127.0.0.1:15${CLUSTER:-1}33:5432"]
