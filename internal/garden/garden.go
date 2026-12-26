@@ -1,0 +1,129 @@
+// Package garden defines what the servers of a garden tell each other.
+package garden
+
+import (
+	"net/netip"
+	"time"
+
+	"homegrown.tech/internal/network"
+)
+
+const (
+	// Port is the TCP port of the API on every server.
+	Port = 7443
+	// MaxID limits the number of servers, because each has its own subnet.
+	MaxID = 250
+)
+
+// Node is one server of the garden.
+type Node struct {
+	ID        int
+	Name      string
+	Site      string
+	PublicKey string // WireGuard
+	CertHash  string // of the certificate the server must use
+	Public    []netip.Addr
+	Joined    time.Time
+	TokenHash string    `json:",omitempty"` // lets a server repeat a join whose answer got lost
+	Rebooted  time.Time `json:",omitzero"`  // last restart that Homegrown caused
+}
+
+// Report is what a server says about itself every few seconds.
+type Report struct {
+	Node           int
+	At             time.Time // set by the control plane
+	Version        string
+	OS             string
+	Kernel         string
+	BootID         string
+	RebootRequired bool
+	SlowDisk       bool // on an SD card, which etcd would wear out
+	ControlReady   bool // takes part in the control plane and is up to date
+	Paths          map[int]network.Status
+}
+
+// Member is a server that stores the control plane's data.
+type Member struct {
+	ID      int // of the node
+	Name    string
+	PeerURL string
+	Learner bool // receives the data but does not vote yet
+}
+
+// Settings apply to the whole garden.
+type Settings struct {
+	Range netip.Prefix // private addresses, fixed when the garden is created
+	// Window is when servers may restart for updates, in UTC.
+	Window Window
+	// ReplaceAfter is how long a voting server may be away before another
+	// one takes over its vote.
+	ReplaceAfter time.Duration
+}
+
+// View is the control plane's answer to a report.
+type View struct {
+	Settings Settings
+	Nodes    []Node
+	Members  []Member
+	Reboot   bool // the server should restart now
+}
+
+// Reboot is the permission of one server to restart.
+type Reboot struct {
+	Node   int
+	BootID string // before the restart
+	At     time.Time
+}
+
+// Status describes the whole garden for people.
+type Status struct {
+	Settings Settings
+	Nodes    []NodeStatus
+	Reboot   *Reboot `json:",omitempty"`
+	Leader   int
+}
+
+type NodeStatus struct {
+	Node
+	Alive   bool
+	Voter   bool
+	Learner bool
+	Report  Report
+}
+
+// JoinRequest asks to add a server.
+type JoinRequest struct {
+	Secret    string
+	Name      string
+	Site      string
+	PublicKey string
+	CSR       []byte
+	Public    []netip.Addr
+}
+
+type JoinResponse struct {
+	ID   int
+	Cert []byte
+	View View
+}
+
+// Error is the API's answer when something went wrong.
+type Error struct{ Error string }
+
+func (v View) Node(id int) (Node, bool) {
+	for _, n := range v.Nodes {
+		if n.ID == id {
+			return n, true
+		}
+	}
+	return Node{}, false
+}
+
+// Peers lists the servers for the private network.
+func (v View) Peers() []network.Peer {
+	var p []network.Peer
+	for _, n := range v.Nodes {
+		p = append(p, network.Peer{ID: n.ID, Name: n.Name, PublicKey: n.PublicKey, Public: n.Public})
+	}
+	return p
+}
