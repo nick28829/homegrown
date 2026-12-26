@@ -1,0 +1,47 @@
+# Fault tests for the failover prototype. They need several minutes, so they
+# only run when the prototype changes, and once a week.
+name: Failover prototype
+on:
+  pull_request:
+    paths: [prototypes/failover/**, .github/workflows/failover.yml]
+  push:
+    branches: [main]
+    paths: [prototypes/failover/**, .github/workflows/failover.yml]
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: failover-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  faults:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Two clusters share the 17 faults, to suit the runner's few CPUs.
+          - {name: every fault once, run: make unit torture CLUSTERS=2 ROUNDS=9}
+          - {name: tester catches data loss, run: make selftest SELFTEST_ROUNDS=8}
+    name: ${{ matrix.name }}
+    defaults:
+      run:
+        working-directory: prototypes/failover
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.26.x
+          cache-dependency-path: prototypes/failover/go.sum
+      - run: ${{ matrix.run }}
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.name }}
+          path: prototypes/failover/results/
+          retention-days: 14
