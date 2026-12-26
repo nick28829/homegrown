@@ -144,6 +144,7 @@ type run struct {
 	rng     *rand.Rand
 
 	ops, errs, bad atomic.Int64
+	broken         atomic.Int64 // downloads that ended early
 	mu             sync.Mutex
 	slowest        time.Duration
 	slowOp         string
@@ -201,6 +202,11 @@ func shorts(l []string) (out []string) {
 
 // get returns "" for a missing key.
 func (r *run) get(c *minio.Client, key string) (v string, info minio.ObjectInfo, err error) {
+	return r.getAgain(c, key, 0)
+}
+
+func (r *run) getAgain(c *minio.Client, key string, retry int) (v string, info minio.ObjectInfo, err error) {
+	complete := false
 	err = r.timed("get", func() error {
 		o, err := c.GetObject(ctx, r.bucket, key, minio.GetObjectOptions{})
 		if err != nil {
@@ -208,13 +214,26 @@ func (r *run) get(c *minio.Client, key string) (v string, info minio.ObjectInfo,
 		}
 		defer func() { _ = o.Close() }()
 		b, err := io.ReadAll(o)
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			// RustFS breaks downloads of multipart objects when they are
+			// replaced (see probe/faults), and so does killing a gateway.
+			r.broken.Add(1)
+			return nil
+		}
 		if err != nil {
 			return err
 		}
 		info, err = o.Stat()
 		v = string(b)
+		complete = true
 		return err
 	})
+	if err == nil && !complete {
+		if retry < 3 {
+			return r.getAgain(c, key, retry+1)
+		}
+		err = io.ErrUnexpectedEOF
+	}
 	if code(err) == "NoSuchKey" {
 		return "", info, nil
 	}
@@ -726,14 +745,30 @@ func (r *run) execute(s scenario) bool {
 	}
 	unpause("single")
 	if s.after != nil {
+		// The missing server returns with outdated data. Nothing may change.
 		s.after()
+		sec(8)
+		for gw, c := range r.clients {
+			got, err := r.list(c)
+			if err != nil {
+				r.violation("list after the server returned: %v", err)
+				continue
+			}
+			each(all, func(h *history) {
+				v, _, err := r.get(c, h.key)
+				_, listed := got[h.key]
+				if err != nil || !slices.Contains(h.possible, v) || listed != (v != "") {
+					r.violation("after the server returned, gateway %d: %s is %s, listed %v, expected %v, %v", gw+1, h.key, short(v), listed, shorts(h.possible), err)
+				}
+			})
+		}
 	}
 	word := "ok  "
 	if r.bad.Load() > 0 || s.name == "no fault" && r.errs.Load() > 0 {
 		word = "FAIL"
 	}
-	log.Printf("%s %-48s move %4.1fs, %5d operations, %2d failed, slowest %4.1fs (%s), violations %d, total %.0fs",
-		word, s.name, moveTime.Seconds(), r.ops.Load(), r.errs.Load(), r.slowest.Seconds(), r.slowOp, r.bad.Load(), time.Since(begin).Seconds())
+	log.Printf("%s %-48s move %4.1fs, %5d operations, %2d failed, %d broken downloads, slowest %4.1fs (%s), violations %d, total %.0fs",
+		word, s.name, moveTime.Seconds(), r.ops.Load(), r.errs.Load(), r.broken.Load(), r.slowest.Seconds(), r.slowOp, r.bad.Load(), time.Since(begin).Seconds())
 	for e, n := range r.errText {
 		log.Printf("       %dx %s", n, e)
 	}
