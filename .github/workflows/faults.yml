@@ -1,0 +1,48 @@
+# Runs the real binary on simulated servers and lets them fail.
+name: Fault tests
+on:
+  pull_request:
+    paths: [cmd/**, internal/**, test/faults/**, go.mod, .github/workflows/faults.yml]
+  push:
+    branches: [main]
+    paths: [cmd/**, internal/**, test/faults/**, go.mod, .github/workflows/faults.yml]
+  schedule:
+    - cron: "47 4 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: faults-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  faults:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: test/faults
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.26.x
+          cache-dependency-path: go.sum
+      # The runner's kernel may come without the module that delays packets.
+      - run: |
+          sudo modprobe -a wireguard sch_netem || {
+            sudo apt-get update
+            sudo apt-get install -y "linux-modules-extra-$(uname -r)"
+            sudo modprobe -a wireguard sch_netem
+          }
+      - run: make test ARGS="-parallel 3"
+      # The container writes as root.
+      - if: always()
+        run: sudo chown -R "$(id -u)" results
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fault test logs
+          path: test/faults/results/
+          retention-days: 14
