@@ -16,7 +16,7 @@ lint:
 	$(IN_DOCKER) $(GOLANGCI_LINT) golangci-lint run
 	$(IN_DOCKER) $(SHELLCHECK) scripts/check-commits.sh .githooks/commit-msg prototypes/failover/node.sh
 	go run $(ACTIONLINT)
-	cd prototypes/failover && GOOS=linux go vet ./...
+	for p in prototypes/*/; do (cd $$p && GOOS=linux go vet ./...) || exit 1; done
 
 # Build all release files into dist/ without publishing anything.
 snapshot:

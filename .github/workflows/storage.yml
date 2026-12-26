@@ -1,0 +1,47 @@
+# Fault tests for the storage prototype. They need several minutes, so they
+# only run when the prototype changes, and once a week.
+name: Storage prototype
+on:
+  pull_request:
+    paths: [prototypes/storage/**, .github/workflows/storage.yml]
+  push:
+    branches: [main]
+    paths: [prototypes/storage/**, .github/workflows/storage.yml]
+  schedule:
+    - cron: "47 3 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: storage-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  faults:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # One cluster at a time, to suit the runner's few CPUs.
+          - {name: every scenario once, run: make torture CLUSTERS=1}
+          - {name: tester catches errors, run: make selftest}
+    name: ${{ matrix.name }}
+    defaults:
+      run:
+        working-directory: prototypes/storage
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.26.x
+          cache-dependency-path: prototypes/storage/go.sum
+      - run: ${{ matrix.run }}
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.name }}
+          path: prototypes/storage/results/
+          retention-days: 14
