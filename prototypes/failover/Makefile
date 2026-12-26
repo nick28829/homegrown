@@ -25,7 +25,7 @@ torture: build
 	  [ $$rc -ne 0 ] || docker compose down -v -t 1; exit $$rc \
 	) > results/cluster$$i.log 2>&1 & pids="$$pids $$!"; done; \
 	rc=0; for p in $$pids; do wait $$p || rc=1; done; \
-	grep -hE 'round|lost|FAILED|PASSED|confirmed|median|DIFFER|rows' results/cluster?.log; exit $$rc
+	grep -hE 'round|lost|FAILED|PASSED|confirmed|median|DIFFER|rows' $(IDS:%=results/cluster%.log); exit $$rc
 
 # The tester must fail when the safety mechanisms are switched off.
 selftest: build
