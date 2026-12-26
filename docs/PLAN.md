@@ -230,7 +230,7 @@ The cost is one extra network hop and an S3 signature implementation that we mus
 | 2 | Two independent ones, with asynchronous copying |
 | 3+ | One pool of 3 servers that survives losing one; grows 3 servers at a time |
 
-Moving from 1 or 2 servers to 3 means creating a new deployment and copying the data through S3, the route RustFS documents. Homegrown automates this behind the gateway. Usable capacity in a 3-server pool is about two thirds of raw capacity, limited by the smallest disk.
+Moving from 1 or 2 servers to 3 means creating a new deployment and copying the data through S3, the route RustFS documents. Homegrown automates this behind the gateway, as tested in the [M0 prototype](../prototypes/storage/README.md). Every gateway must confirm each phase of a move, so a gateway that cannot be reached delays it. Usable capacity in a 3-server pool is about two thirds of raw capacity, limited by the smallest disk.
 
 Between sites, buckets are copied asynchronously, never as one stretched pool.
 
@@ -300,7 +300,7 @@ Each milestone ends with something usable.
 
 **M0: Prove the risky parts.** Throwaway prototypes with a clear pass or fail:
 - *Failover (passed on 2026-12-26):* a minimal `pgha` on 3 servers loses no confirmed write across repeated kills and network splits. [Results and limits](../prototypes/failover/README.md).
-- *Storage:* move a live bucket from one RustFS server to a 3-server pool through the gateway.
+- *Storage (passed on 2026-12-26):* move a live bucket from one RustFS server to a 3-server pool through the gateway. [Results and limits](../prototypes/storage/README.md).
 - *Network:* connect a cloud VM, a home server behind a router and a Raspberry Pi, directly or through a relay.
 
 **M1: Garden.** Install, join, private network, voting group, OS updates and CLI.
