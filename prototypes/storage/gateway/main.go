@@ -322,18 +322,60 @@ func (g *gateway) write(ctx context.Context, st State, req s3.Request) (int, htt
 			return 0, nil, nil, err
 		}
 	}
-	status, h, body, err := c.Call(ctx, req)
-	if err != nil || none == "" || status != 412 && !bytes.Contains(body, []byte("PreconditionFailed")) || req.Stream != nil {
+	if none != "*" {
+		return c.Call(ctx, req)
+	}
+	// The sweep may remove a tombstone at any point in here.
+	overTombstone := req
+	overTombstone.Header = req.Header.Clone()
+	overTombstone.Header.Del("If-None-Match")
+	overTombstone.Header.Set("If-Match", tombstoneETag)
+	refused := func(status int, body []byte) bool {
+		return status == 412 || bytes.Contains(body, []byte("PreconditionFailed"))
+	}
+	state := func() (exists, buried bool, err error) {
+		status, h, _, err := c.Call(ctx, s3.Request{Method: "HEAD", Bucket: req.Bucket, Key: req.Key})
+		if err == nil && status != 200 && status != 404 {
+			err = fmt.Errorf("HEAD: %d", status)
+		}
+		return status == 200 && !isTombstone(h), status == 200 && isTombstone(h), err
+	}
+	if req.Stream != nil {
+		_, buried, err := state()
+		if err != nil {
+			return 0, nil, nil, err
+		}
+		if buried {
+			req = overTombstone
+		}
+		status, h, body, err := c.Call(ctx, req)
+		if err == nil && refused(status, body) {
+			if exists, _, e := state(); e != nil || !exists {
+				return 0, nil, nil, errFrozen
+			}
+		}
 		return status, h, body, err
 	}
-	hs, hh, _, err := c.Call(ctx, s3.Request{Method: "HEAD", Bucket: req.Bucket, Key: req.Key})
-	if err != nil || hs != 200 || !isTombstone(hh) {
-		return status, h, body, err
+	for range 5 {
+		status, h, body, err := c.Call(ctx, req)
+		if err != nil || !refused(status, body) {
+			return status, h, body, err
+		}
+		exists, buried, err := state()
+		if err != nil {
+			return 0, nil, nil, err
+		}
+		if exists {
+			return status, h, body, nil
+		}
+		if buried {
+			status, h, body, err = c.Call(ctx, overTombstone)
+			if err != nil || !refused(status, body) && status != 404 {
+				return status, h, body, err
+			}
+		}
 	}
-	req.Header = req.Header.Clone()
-	req.Header.Del("If-None-Match")
-	req.Header.Set("If-Match", tombstoneETag)
-	return c.Call(ctx, req)
+	return 0, nil, nil, errFrozen
 }
 
 func reply(w http.ResponseWriter, status int, h http.Header, body []byte, err error) {

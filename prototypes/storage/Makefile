@@ -10,6 +10,9 @@ build:
 	go build -o build/torture ./torture
 	docker build -q -t s3-proto-gateway .
 
+unit:
+	go test ./...
+
 # Runs every scenario ROUNDS times. A failed cluster is left running.
 torture: build
 	@pids=; for i in $(IDS); do ( \
@@ -39,4 +42,4 @@ selftest: build
 down:
 	for i in $(IDS); do CLUSTER=$$i docker compose down -v -t 1; done
 
-.PHONY: build torture selftest down
+.PHONY: build unit torture selftest down
