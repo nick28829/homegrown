@@ -1,0 +1,45 @@
+# Contributing
+
+You need Go 1.26, Docker and Make. Run this once after cloning, so that commit messages are checked as you commit:
+
+```bash
+make setup
+```
+
+| Command | What it does |
+|---|---|
+| `make build` | Builds `bin/homegrown` |
+| `make test` | Runs the unit tests |
+| `make lint` | Checks Go code, shell scripts and workflows |
+| `make snapshot` | Builds the release packages into `dist/` without publishing |
+
+## Commits
+
+Each commit makes one complete change and passes the tests on its own. Pull requests are merged by rebase, so every commit ends up on `main`.
+
+Messages follow [Conventional Commits](https://www.conventionalcommits.org), because versions and release notes are generated from them:
+
+```text
+feat(network): connect servers through a relay
+```
+
+| Type | Release notes | Version before 1.0 |
+|---|---|---|
+| `feat` | Features | minor, 0.1.0 to 0.2.0 |
+| `fix`, `perf` | Bug fixes, performance | patch, 0.1.0 to 0.1.1 |
+| `feat!`, `fix!` or a `BREAKING CHANGE:` footer | Breaking changes | minor |
+| `docs`, `test`, `refactor`, `build`, `ci`, `chore`, `style` | not listed | none |
+
+Changes that only touch `docs/` or `prototypes/` never cause a release.
+
+## Releases
+
+1. After each push to `main`, a release pull request is created or updated with the next version and its changelog.
+2. Merging it tags the version, builds the Linux packages for amd64 and arm64, and publishes the GitHub release.
+
+### Repository settings
+
+- **Actions > General:** allow GitHub Actions to create and approve pull requests. Without this, no release pull request can be opened.
+- **Pull requests:** allow rebase merging only.
+- **Code security:** enable private vulnerability reporting.
+- **Optional secret `RELEASE_TOKEN`:** a fine-grained token with write access to contents, issues and pull requests. Without it, CI does not start by itself on release pull requests, which blocks them if CI is a required check.
