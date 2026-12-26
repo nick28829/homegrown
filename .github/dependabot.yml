@@ -1,7 +1,7 @@
 version: 2
 updates:
   - package-ecosystem: gomod
-    directories: [/, /prototypes/failover, /prototypes/storage]
+    directories: [/, /prototypes/failover, /prototypes/network, /prototypes/storage]
     schedule: {interval: weekly}
     commit-message: {prefix: build, include: scope}
     groups:
