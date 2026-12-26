@@ -17,7 +17,14 @@ nfpms:
     homepage: https://homegrown.tech
     license: Apache-2.0
     section: admin
+    dependencies: [iproute2, unattended-upgrades]
+    scripts:
+      postinstall: packaging/postinst.sh
+      preremove: packaging/prerm.sh
+      postremove: packaging/postrm.sh
     contents:
+      - {src: packaging/homegrown.service, dst: /usr/lib/systemd/system/homegrown.service}
+      - {src: packaging/52homegrown.conf, dst: /etc/apt/apt.conf.d/52homegrown, type: config}
       - {src: LICENSE, dst: /usr/share/doc/homegrown/copyright}
       - {src: NOTICE, dst: /usr/share/doc/homegrown/NOTICE}
 checksum:

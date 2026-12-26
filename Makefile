@@ -14,7 +14,7 @@ test:
 
 lint:
 	$(IN_DOCKER) $(GOLANGCI_LINT) golangci-lint run
-	$(IN_DOCKER) $(SHELLCHECK) scripts/check-commits.sh .githooks/commit-msg prototypes/failover/node.sh
+	$(IN_DOCKER) $(SHELLCHECK) scripts/check-commits.sh .githooks/commit-msg prototypes/failover/node.sh packaging/*.sh
 	go run $(ACTIONLINT)
 	for p in prototypes/*/; do (cd $$p && GOOS=linux go vet ./...) || exit 1; done
 

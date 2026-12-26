@@ -1,0 +1,22 @@
+[Unit]
+Description=Homegrown private cloud
+Documentation=https://homegrown.tech
+After=network-online.target time-sync.target
+Wants=network-online.target
+ConditionPathExists=/var/lib/homegrown/identity.json
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/bin/homegrown agent
+Restart=always
+RestartSec=2
+# The agent hands its part of the control plane over before it stops.
+TimeoutStopSec=30
+RuntimeDirectory=homegrown
+RuntimeDirectoryMode=0700
+StateDirectory=homegrown
+StateDirectoryMode=0700
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
