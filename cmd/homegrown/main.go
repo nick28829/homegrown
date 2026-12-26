@@ -1,25 +1,130 @@
 // Command homegrown is the single Homegrown binary: agent, control plane and
-// CLI. So far it only reports its version.
+// CLI.
 package main
 
 import (
+	"context"
+	"errors"
+	"flag"
 	"fmt"
 	"io"
+	"log"
 	"os"
+	"os/signal"
+	"syscall"
+
+	"homegrown.tech/internal/agent"
 )
 
 // version is set by the release build.
 var version = "dev"
 
+const usage = `Homegrown turns your own servers into a private cloud.
+
+  homegrown init            create a new garden on this server
+  homegrown token           create a token for another server
+  homegrown join TOKEN      join the garden of the token
+  homegrown status          show all servers and how they are doing
+  homegrown remove NAME     remove a server from the garden
+  homegrown window TIME     when servers may restart for updates, in UTC,
+                            for example 02:00-05:00, always or never
+  homegrown reset           remove the garden from this server
+  homegrown version         show the version
+
+Use "homegrown COMMAND -h" for the options of a command.
+`
+
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
 
-func run(args []string, stdout, stderr io.Writer) int {
-	if len(args) == 1 && (args[0] == "version" || args[0] == "--version") {
-		_, _ = fmt.Fprintln(stdout, "homegrown", version)
-		return 0
+// cli holds what the commands share.
+type cli struct {
+	stdout io.Writer
+	stderr io.Writer
+	dir    string
+	socket string
+}
+
+var errUsage = errors.New("")
+
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	c := &cli{
+		stdout: stdout, stderr: stderr,
+		dir:    env("HOMEGROWN_DIR", "/var/lib/homegrown"),
+		socket: env("HOMEGROWN_SOCKET", "/run/homegrown/admin.sock"),
 	}
-	_, _ = fmt.Fprintln(stderr, "usage: homegrown version")
-	return 2
+	commands := map[string]func(context.Context, []string) error{
+		"init": c.init, "token": c.token, "join": c.join, "status": c.status,
+		"remove": c.remove, "window": c.window, "reset": c.reset, "agent": c.agent,
+		"version":   func(context.Context, []string) error { return c.print("homegrown %s\n", version) },
+		"--version": func(context.Context, []string) error { return c.print("homegrown %s\n", version) },
+	}
+	if len(args) == 0 || commands[args[0]] == nil {
+		_, _ = fmt.Fprint(stderr, usage)
+		if len(args) == 1 && (args[0] == "help" || args[0] == "-h" || args[0] == "--help") {
+			return 0
+		}
+		return 2
+	}
+	err := commands[args[0]](ctx, args[1:])
+	switch {
+	case err == nil, errors.Is(err, flag.ErrHelp):
+		return 0
+	case errors.Is(err, errUsage):
+		return 2
+	}
+	_, _ = fmt.Fprintln(stderr, "homegrown:", err)
+	return 1
+}
+
+func env(name, otherwise string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return otherwise
+}
+
+func (c *cli) print(format string, args ...any) error {
+	_, err := fmt.Fprintf(c.stdout, format, args...)
+	return err
+}
+
+// flags parses options before and after the arguments, and requires want
+// arguments.
+func (c *cli) flags(f *flag.FlagSet, args []string, want int, usage string) ([]string, error) {
+	f.SetOutput(c.stderr)
+	f.Usage = func() {
+		_, _ = fmt.Fprintf(c.stderr, "usage: homegrown %s\n", usage)
+		f.PrintDefaults()
+	}
+	var rest []string
+	for {
+		if err := f.Parse(args); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return nil, err
+			}
+			return nil, errUsage
+		}
+		if f.NArg() == 0 {
+			break
+		}
+		rest = append(rest, f.Arg(0))
+		args = f.Args()[1:]
+	}
+	if len(rest) != want {
+		f.Usage()
+		return nil, errUsage
+	}
+	return rest, nil
+}
+
+func (c *cli) agent(ctx context.Context, args []string) error {
+	if _, err := c.flags(flag.NewFlagSet("agent", flag.ContinueOnError), args, 0, "agent"); err != nil {
+		return err
+	}
+	log.SetFlags(0) // the journal adds the time
+	return agent.Run(ctx, agent.Config{Dir: c.dir, Socket: c.socket, Version: version, Host: host()})
 }
