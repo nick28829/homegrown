@@ -11,6 +11,7 @@ make setup
 | `make build` | Builds `bin/homegrown` |
 | `make test` | Runs the unit tests |
 | `make lint` | Checks Go code, shell scripts and workflows |
+| `make -C test/faults test` | Runs the real binary on simulated servers and lets them fail. Needs Docker, takes about 3 minutes |
 | `make snapshot` | Builds the release packages into `dist/` without publishing |
 
 ## Commits

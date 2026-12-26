@@ -104,7 +104,7 @@ Homegrown takes over the server, so installation first checks for a supported OS
 - Kernel WireGuard, with a private address range per garden and a subnet per node. The range is checked for conflicts with the local network when a server joins.
 - **Servers behind routers:** publicly reachable nodes observe the address a hidden node connects from and share it with the others, which then try to connect directly.
 - **Fallback:** if a direct link fails, traffic is relayed through a public node in the garden. The node passes on encrypted packets and cannot read them. Every public node is a relay, so a second one keeps relayed connections alive when the first fails.
-- **Ports:** public nodes need UDP 51820 for WireGuard and one more UDP port per server for the relay.
+- **Ports:** public nodes need UDP 51820 for WireGuard and one more UDP port per server for the relay (52000 plus its number). Servers join through TCP 7443.
 - **Path changes** pause traffic for about 3 s. Timeouts of etcd and database failover must allow for that. The [M0 prototype](../prototypes/network/README.md) tests this and lists what is still open.
 - **v1 limit:** networks that block UDP entirely are not supported.
 
@@ -120,7 +120,7 @@ You pick one or more gateways and point a DNS record at them, for example `*.clo
 
 ### Voting group
 
-Homegrown selects voters by reliability and spreads them across sites. New voters first join as non-voting learners, and the group only grows when it can reach 3 or 5.
+Homegrown selects voters by reliability and spreads them across sites. New voters first join as non-voting learners, and the group only grows when it can reach 3 or 5. A voter that is away for 10 minutes is replaced if another server is free.
 
 | Garden | What it survives |
 |---|---|
@@ -307,6 +307,11 @@ Each milestone ends with something usable.
 
 **M1: Garden.** Install, join, private network, voting group, OS updates and CLI.
 *Done when* a 3-server garden survives losing any server and reboots itself safely for updates.
+*Reached on 2026-12-26* with two cloud VMs and a server at home, and in the [fault tests](../test/faults/scenarios.go). Still missing:
+- a signed apt repository and the install script
+- renewing certificates and keys. Certificates last 20 years for now.
+- recovery when most voting servers are lost for good
+- a check on a real Raspberry Pi
 
 **M2: Containers.** Scheduler, HTTPS, projects and roles, UI and OpenTofu provider. **First public alpha.**
 *Done when* someone outside the project deploys an app from the docs alone.

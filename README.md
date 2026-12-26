@@ -3,7 +3,31 @@
 Homegrown turns servers you already have (cloud VMs, rack servers, Raspberry Pis) into one private cloud that runs containers, databases, object storage and functions.
 
 > [!WARNING]
-> Homegrown is at the planning and prototype stage. There is nothing to install yet.
+> Homegrown is at an early stage. Servers can form a garden, but it does not run any services yet. Only use it on servers without other workloads.
+
+## What works
+
+- Servers in different places join one private network, also behind home routers.
+- With three or more servers, the garden keeps working when any one of them fails.
+- Security updates install by themselves, and servers restart one at a time.
+
+## Try it
+
+There is no package repository yet. Build the packages with `make snapshot` and install the `.deb` from `dist/` on Debian 13 or Ubuntu 24.04. Servers with a public address need TCP 7443, UDP 51820 and UDP 52001 to 52250 open.
+
+On the first server:
+
+```bash
+sudo homegrown init --site datacenter
+```
+
+```bash
+sudo homegrown token
+```
+
+The second command prints the command to run on the next server. `sudo homegrown status` shows all servers and what the garden can survive.
+
+## More
 
 - [Architecture and roadmap](docs/PLAN.md)
 - [Failover prototype](prototypes/failover/README.md): Postgres failover without losing confirmed writes, tested under fault injection
