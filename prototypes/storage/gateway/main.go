@@ -434,11 +434,28 @@ func (g *gateway) delete(ctx context.Context, b *bucket, key string, h http.Head
 	if v := h.Get("If-Match"); v != "" {
 		cond.Set("If-Match", v)
 	}
-	req := s3.Request{Method: "DELETE", Bucket: b.name, Key: key, Header: cond, NoRetry: len(cond) > 0}
+	req := s3.Request{Method: "DELETE", Bucket: b.name, Key: key, Header: cond, NoRetry: true}
 	if st.atHome() || g.unsafeNoTombstone {
-		status, _, _, err := g.backends[st.target()].Call(ctx, req)
+		c := g.backends[st.target()]
+		status, _, body, err := c.Call(ctx, req)
+		if err == nil && status < 500 {
+			return status, nil
+		}
+		// While a server is missing, RustFS refuses to delete a key that was
+		// deleted before. S3 clients expect success.
+		if s, _, _, e := c.Call(ctx, s3.Request{Method: "HEAD", Bucket: b.name, Key: key}); e == nil && s == 404 {
+			return 204, nil
+		}
+		if len(cond) == 0 {
+			req.NoRetry = false
+			status, _, body, err = c.Call(ctx, req)
+		}
+		if err == nil && status >= 500 {
+			err = fmt.Errorf("delete: %d %.200s", status, body)
+		}
 		return status, err
 	}
+	req.NoRetry = len(cond) > 0
 	req.Method, req.Body = "PUT", tombstone
 	if len(cond) > 0 {
 		if err := g.shadow(ctx, st, b.name, key); err != nil {
