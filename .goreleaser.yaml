@@ -1,0 +1,27 @@
+version: 2
+project_name: homegrown
+builds:
+  - main: ./cmd/homegrown
+    env: [CGO_ENABLED=0]
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags: ["-s -w -X main.version={{ .Version }}"]
+    mod_timestamp: "{{ .CommitTimestamp }}"
+archives:
+  - files: [LICENSE, NOTICE, README.md]
+nfpms:
+  - formats: [deb]
+    maintainer: The Homegrown Authors
+    description: Self-hosted private cloud on your own servers
+    homepage: https://homegrown.tech
+    license: Apache-2.0
+    section: admin
+    contents:
+      - {src: LICENSE, dst: /usr/share/doc/homegrown/copyright}
+      - {src: NOTICE, dst: /usr/share/doc/homegrown/NOTICE}
+checksum:
+  name_template: checksums.txt
+# release-please writes the changelog and creates the release.
+changelog:
+  disable: true

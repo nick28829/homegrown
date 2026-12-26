@@ -1,0 +1,33 @@
+GOLANGCI_LINT = golangci/golangci-lint:v2.16.0
+GORELEASER = goreleaser/goreleaser:v2.20.7
+SHELLCHECK = koalaman/shellcheck:v0.11.0
+ACTIONLINT = github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+
+# Run a tool from its image as the current user, so it leaves no root-owned files.
+IN_DOCKER = docker run --rm -u $(shell id -u):$(shell id -g) -e HOME=/tmp -v $(CURDIR):/src -w /src
+
+build:
+	go build -o bin/homegrown ./cmd/homegrown
+
+test:
+	go test -race ./...
+
+lint:
+	$(IN_DOCKER) $(GOLANGCI_LINT) golangci-lint run
+	$(IN_DOCKER) $(SHELLCHECK) scripts/check-commits.sh .githooks/commit-msg prototypes/failover/node.sh
+	go run $(ACTIONLINT)
+	cd prototypes/failover && GOOS=linux go vet ./...
+
+# Build all release files into dist/ without publishing anything.
+snapshot:
+	$(IN_DOCKER) $(GORELEASER) release --clean --snapshot
+
+# Same for the tag that is checked out. The release workflow uploads the files.
+dist:
+	$(IN_DOCKER) $(GORELEASER) release --clean --skip=publish
+
+# Check commit messages locally before CI does.
+setup:
+	git config core.hooksPath .githooks
+
+.PHONY: build test lint snapshot dist setup
