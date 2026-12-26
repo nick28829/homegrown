@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -26,20 +27,43 @@ type Client struct {
 	Hosts          []string
 	Access, Secret string
 	HTTP           *http.Client
-	first          atomic.Uint32 // the server that answered last
+	down           []atomic.Bool // set by Watch
+	next           atomic.Uint32
 }
 
 func New(name string, hosts []string, access, secret string) *Client {
-	return &Client{Name: name, Hosts: hosts, Access: access, Secret: secret, HTTP: &http.Client{
+	return &Client{Name: name, Hosts: hosts, Access: access, Secret: secret, down: make([]atomic.Bool, len(hosts)), HTTP: &http.Client{
 		Transport: &http.Transport{
-			DialContext:           (&net.Dialer{Timeout: time.Second}).DialContext,
-			ResponseHeaderTimeout: 15 * time.Second,
-			MaxIdleConnsPerHost:   64,
-			IdleConnTimeout:       30 * time.Second,
-			DisableCompression:    true,
+			DialContext:         (&net.Dialer{Timeout: time.Second}).DialContext,
+			MaxIdleConnsPerHost: 64,
+			IdleConnTimeout:     30 * time.Second,
+			DisableCompression:  true,
 		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
+}
+
+// Watch checks each server once per second, so that requests avoid servers
+// that accept connections but do not answer.
+func (c *Client) Watch(ctx context.Context) {
+	for i, host := range c.Hosts {
+		go func() {
+			for ctx.Err() == nil {
+				t, cancel := context.WithTimeout(ctx, time.Second)
+				req, _ := http.NewRequestWithContext(t, "GET", "http://"+host+"/health/ready", nil)
+				resp, err := c.HTTP.Do(req)
+				ok := err == nil && resp.StatusCode == 200
+				if err == nil {
+					drop(resp)
+				}
+				cancel()
+				if c.down[i].Swap(!ok) == ok {
+					log.Printf("HEALTH %s %s: up=%v %v", c.Name, host, ok, err)
+				}
+				time.Sleep(time.Second)
+			}
+		}()
+	}
 }
 
 // Request describes one S3 call. Body and Stream are alternatives: only Body
@@ -51,6 +75,10 @@ type Request struct {
 	Body                []byte
 	Stream              io.Reader
 	Size                int64 // of Stream
+	// Timeout limits the wait for the first byte of the answer. Default 5s.
+	Timeout time.Duration
+	// NoRetry is for calls whose repetition could give a different answer.
+	NoRetry bool
 }
 
 func path(bucket, key string) string {
@@ -91,21 +119,62 @@ func (c *Client) Once(ctx context.Context, host string, r Request) (*http.Respon
 	return c.HTTP.Do(signer.SignV4(*req, c.Access, c.Secret, "", "us-east-1"))
 }
 
-// Do sends the request, moving on to the next server if one does not answer
-// or reports a server error. Streams are sent only once.
+// attempt is Once with a limit on the time to the first byte of the answer.
+// It gives up on a server that Watch has found down for several seconds.
+func (c *Client) attempt(ctx context.Context, h int, r Request) (*http.Response, error) {
+	if r.Timeout == 0 {
+		r.Timeout = 5 * time.Second
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	if r.Stream == nil {
+		defer time.AfterFunc(r.Timeout, cancel).Stop()
+	}
+	go func() {
+		for down := 0; down < 4; {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Second):
+			}
+			if down++; !c.down[h].Load() {
+				down = 0
+			}
+		}
+		cancel()
+	}()
+	resp, err := c.Once(ctx, c.Hosts[h], r)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	resp.Body = &closer{resp.Body, cancel}
+	return resp, nil
+}
+
+type closer struct {
+	io.ReadCloser
+	cancel func()
+}
+
+func (c *closer) Close() error {
+	defer c.cancel()
+	return c.ReadCloser.Close()
+}
+
+// Do sends the request, moving on to another server if one does not answer or
+// reports a server error, for up to 10 seconds. Streams are sent only once.
 func (c *Client) Do(ctx context.Context, r Request) (*http.Response, error) {
-	first := c.first.Load()
+	start, n := time.Now(), c.next.Add(1)
 	for i := 0; ; i++ {
-		n := (first + uint32(i)) % uint32(len(c.Hosts))
-		resp, err := c.Once(ctx, c.Hosts[n], r)
+		h := int(n+uint32(i)) % len(c.Hosts)
+		for j := 0; j < len(c.Hosts) && c.down[h].Load(); j++ {
+			h = (h + 1) % len(c.Hosts)
+		}
+		resp, err := c.attempt(ctx, h, r)
 		if err == nil && resp.StatusCode < 500 {
-			c.first.Store(n)
 			return resp, nil
 		}
-		if err != nil || resp.StatusCode == 503 {
-			c.first.CompareAndSwap(n, (n+1)%uint32(len(c.Hosts)))
-		}
-		if r.Stream != nil || ctx.Err() != nil || i >= 2*len(c.Hosts)-1 {
+		if r.Stream != nil || r.NoRetry || ctx.Err() != nil || time.Since(start) > 10*time.Second {
 			return resp, err
 		}
 		if err == nil {

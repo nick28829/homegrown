@@ -46,8 +46,7 @@ type result struct {
 
 // call sends the call to one fixed server, so that races cross servers.
 func call(c *s3.Client, n int, r s3.Request) (result, []byte) {
-	one := s3.Client{Name: c.Name, Hosts: c.Hosts[n%len(c.Hosts) : n%len(c.Hosts)+1], Access: c.Access, Secret: c.Secret, HTTP: c.HTTP}
-	resp, err := one.Once(ctx, one.Hosts[0], r)
+	resp, err := c.Once(ctx, c.Hosts[n%len(c.Hosts)], r)
 	if err != nil {
 		return result{err: err}, nil
 	}
