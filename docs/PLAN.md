@@ -103,7 +103,9 @@ Homegrown takes over the server, so installation first checks for a supported OS
 
 - Kernel WireGuard, with a private address range per garden and a subnet per node. The range is checked for conflicts with the local network when a server joins.
 - **Servers behind routers:** publicly reachable nodes observe the address a hidden node connects from and share it with the others, which then try to connect directly.
-- **Fallback:** if a direct link fails, traffic is relayed through a public node in the garden. That node can read relayed traffic unless the application encrypts it.
+- **Fallback:** if a direct link fails, traffic is relayed through a public node in the garden. The node passes on encrypted packets and cannot read them. Every public node is a relay, so a second one keeps relayed connections alive when the first fails.
+- **Ports:** public nodes need UDP 51820 for WireGuard and one more UDP port per server for the relay.
+- **Path changes** pause traffic for about 3 s. Timeouts of etcd and database failover must allow for that. The [M0 prototype](../prototypes/network/README.md) tests this and lists what is still open.
 - **v1 limit:** networks that block UDP entirely are not supported.
 
 ### Public access
@@ -301,7 +303,7 @@ Each milestone ends with something usable.
 **M0: Prove the risky parts.** Throwaway prototypes with a clear pass or fail:
 - *Failover (passed on 2026-12-26):* a minimal `pgha` on 3 servers loses no confirmed write across repeated kills and network splits. [Results and limits](../prototypes/failover/README.md).
 - *Storage (passed on 2026-12-26):* move a live bucket from one RustFS server to a 3-server pool through the gateway. [Results and limits](../prototypes/storage/README.md).
-- *Network:* connect a cloud VM, a home server behind a router and a Raspberry Pi, directly or through a relay.
+- *Network (simulation passed on 2026-12-26, real machines still to do):* connect a cloud VM, a home server behind a router and a Raspberry Pi, directly or through a relay. [Results and limits](../prototypes/network/README.md).
 
 **M1: Garden.** Install, join, private network, voting group, OS updates and CLI.
 *Done when* a 3-server garden survives losing any server and reboots itself safely for updates.
