@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net/netip"
 	"strings"
 )
 
@@ -18,10 +19,13 @@ type Token struct {
 	Secret      string   `json:"s"`
 	Fingerprint string   `json:"f"`
 	Addresses   []string `json:"a"` // where to reach the garden, host:port
+	// Range is the private range, so that a server can check for conflicts
+	// before it joins.
+	Range netip.Prefix `json:"r"`
 }
 
-func NewToken(fingerprint string, addresses []string) Token {
-	return Token{rand.Text(), fingerprint, addresses}
+func NewToken(fingerprint string, addresses []string, private netip.Prefix) Token {
+	return Token{rand.Text(), fingerprint, addresses, private}
 }
 
 func (t Token) String() string {
@@ -33,7 +37,7 @@ func ParseToken(s string) (Token, error) {
 	var t Token
 	body, ok := strings.CutPrefix(strings.TrimSpace(s), tokenPrefix)
 	raw, err := base64.RawURLEncoding.DecodeString(body)
-	if !ok || err != nil || json.Unmarshal(raw, &t) != nil || t.Secret == "" || t.Fingerprint == "" || len(t.Addresses) == 0 {
+	if !ok || err != nil || json.Unmarshal(raw, &t) != nil || t.Secret == "" || t.Fingerprint == "" || len(t.Addresses) == 0 || !t.Range.IsValid() {
 		return t, errors.New("this is not a valid join token, copy all of it")
 	}
 	return t, nil

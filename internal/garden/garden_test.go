@@ -1,6 +1,7 @@
 package garden
 
 import (
+	"net/netip"
 	"reflect"
 	"testing"
 	"time"
@@ -46,7 +47,7 @@ func TestWindow(t *testing.T) {
 }
 
 func TestToken(t *testing.T) {
-	want := NewToken("abc", []string{"192.0.2.1:7443", "[2001:db8::1]:7443"})
+	want := NewToken("abc", []string{"192.0.2.1:7443", "[2001:db8::1]:7443"}, netip.MustParsePrefix("10.90.0.0/16"))
 	got, err := ParseToken(" " + want.String() + "\n")
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, %v", got, err)
