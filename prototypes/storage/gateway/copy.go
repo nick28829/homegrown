@@ -128,6 +128,9 @@ func (g *gateway) tryCopy(ctx context.Context, st State, bucket, key string, for
 	} else {
 		put.Stream, put.Size = resp.Body, resp.ContentLength
 	}
+	if g.unsafeOverwrite {
+		time.Sleep(300 * time.Millisecond) // make the overlap likely
+	}
 	status, _, body, err := to.Call(ctx, put)
 	if err != nil {
 		return false, err
