@@ -143,3 +143,19 @@ func TestRebootDone(t *testing.T) {
 		t.Error("not done")
 	}
 }
+
+func TestMajorityWithout(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		st   garden.Status
+		want bool
+	}{
+		{"all work", status(server(1, "a", "vr"), server(2, "a", "vr"), server(3, "a", "vr")), true},
+		{"the removed one is away", status(server(1, "a", "vr"), server(2, "a", "vr"), server(3, "a", "vd")), true},
+		{"another one is away", status(server(1, "a", "vr"), server(2, "a", "vd"), server(3, "a", "vr")), false},
+	} {
+		if got := majorityWithout(tc.st, 3); got != tc.want {
+			t.Errorf("%s: %v", tc.name, got)
+		}
+	}
+}

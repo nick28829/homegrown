@@ -150,7 +150,7 @@ var scenarios = []scenario{
 		w.works(spare, 20*time.Second)
 	}},
 	{"remove servers", func(w *world) {
-		vm, _, pi := three(w)
+		vm, home, pi := three(w)
 		if _, err := vm.cli("remove", "vm"); err == nil {
 			w.fail("a server could remove itself")
 		}
@@ -167,6 +167,17 @@ var scenarios = []scenario{
 		pi.newBoot()
 		pi.join(vm)
 		w.settle(vm, 60*time.Second, "vm", "home", "pi")
+		// The first server is still the leader. Remove it as well.
+		if st, err := home.status(); err != nil || st.Nodes[0].ID != st.Leader {
+			w.fail("the leader is not the server to remove: %v", err)
+		}
+		_, err = home.cli("remove", "vm")
+		must(err)
+		d := w.within("one of two servers votes", 60*time.Second, func() bool {
+			st, err := home.status()
+			return err == nil && len(st.Nodes) == 2 && (healthy(st, "home") || healthy(st, "pi"))
+		})
+		w.fact("leader removed after %.1fs", d.Seconds())
 	}},
 	{"power cut", func(w *world) {
 		vm, home, pi := three(w)

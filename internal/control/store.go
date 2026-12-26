@@ -321,16 +321,12 @@ func (s *Server) removeNode(ctx context.Context, name string) error {
 	if n.ID == s.cfg.ID {
 		return failure{409, "a server cannot remove itself. Run this on another server"}
 	}
-	if n.Voter || n.Learner {
-		_, ids, err := s.members(ctx)
-		if err != nil {
-			return err
-		}
-		// etcd refuses if the remaining voters would not be a majority.
-		if _, err := s.db.MemberRemove(ctx, ids[n.ID]); err != nil {
-			return failure{409, "removing this server now would stop the control plane: " + err.Error()}
-		}
+	if n.Voter && !majorityWithout(st, n.ID) {
+		return failure{409, "removing this server now would stop the control plane, because too few of the others are connected"}
 	}
+	// Only the entry is deleted here, in one step. The controller then takes
+	// the server's vote away. If the server is the leader, it hands over when
+	// it learns that it was removed.
 	key := strings.TrimPrefix(nodeKey(n.ID), keyNodes)
 	_, err = s.db.Txn(ctx).Then(
 		clientv3.OpDelete(nodeKey(n.ID)), clientv3.OpDelete(keyReports+key), clientv3.OpDelete(keyAlive+key),

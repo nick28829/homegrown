@@ -133,6 +133,20 @@ func compareBool(a, b bool) int {
 	return 1
 }
 
+// majorityWithout reports whether the voters can still decide without one.
+func majorityWithout(st garden.Status, id int) bool {
+	voters, working := 0, 0
+	for _, n := range st.Nodes {
+		if n.Voter && n.ID != id {
+			voters++
+			if n.Alive && n.Report.ControlReady {
+				working++
+			}
+		}
+	}
+	return working >= voters/2+1
+}
+
 // rebootAgain protects against a server that asks for a restart forever.
 const rebootAgain = 24 * time.Hour
 
