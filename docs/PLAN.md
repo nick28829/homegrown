@@ -303,7 +303,7 @@ Each milestone ends with something usable.
 **M0: Prove the risky parts.** Throwaway prototypes with a clear pass or fail:
 - *Failover (passed on 2026-12-26):* a minimal `pgha` on 3 servers loses no confirmed write across repeated kills and network splits. [Results and limits](../prototypes/failover/README.md).
 - *Storage (passed on 2026-12-26):* move a live bucket from one RustFS server to a 3-server pool through the gateway. [Results and limits](../prototypes/storage/README.md).
-- *Network (simulation passed on 2026-12-26, real machines still to do):* connect a cloud VM, a home server behind a router and a Raspberry Pi, directly or through a relay. [Results and limits](../prototypes/network/README.md).
+- *Network (passed on 2026-12-26, a real Raspberry Pi still to do):* connect a cloud VM, a home server behind a router and a Raspberry Pi, directly or through a relay. [Results and limits](../prototypes/network/README.md).
 
 **M1: Garden.** Install, join, private network, voting group, OS updates and CLI.
 *Done when* a 3-server garden survives losing any server and reboots itself safely for updates.

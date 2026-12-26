@@ -2,7 +2,7 @@
 
 **Question:** can a cloud VM, a home server behind a router and a Raspberry Pi form one private network, directly or through a relay?
 
-**Answer:** yes, in a simulation with real kernel WireGuard and Linux routers. It has not run on real machines, home routers or mobile networks yet. This is throwaway code that shows the design works, and the limits below matter.
+**Answer:** yes, both in a simulation with real kernel WireGuard and Linux routers, and between two cloud VMs and a machine behind a real home router. A Raspberry Pi and mobile networks are still untested. This is throwaway code that shows the design works, and the limits below matter.
 
 ## Results
 
@@ -43,6 +43,21 @@ A direct connection reached 2.3 Gbit/s and one through the relay 1.6 Gbit/s, wit
 
 The tester is itself tested: `make selftest` switches off one mechanism at a time and requires the tester to notice.
 
+### On real machines
+
+Two small cloud VMs in different datacenters (Ubuntu 24.04 and Debian 13) and a container on a Mac behind a home router, on 2026-12-26:
+
+| | |
+|---|---|
+| All three connected directly | about 1 s after an agent started |
+| Direct path between Mac and VM blocked | 2.4 s pause, then relay through the other VM |
+| Agent on the relay restarted | 1.3 s pause |
+| Direct path allowed again | no pause |
+| Speed between the VMs | 500 Mbit/s |
+| Speed from the Mac, direct and through the relay | 50 and 30 Mbit/s |
+
+The home connection itself limits the last two. The router and Docker showed a different port to each VM, and direct connections still worked, because the VMs are public.
+
 ## Run it
 
 Needs Go and Docker. The container is privileged, because it creates network namespaces, but has no network access.
@@ -81,7 +96,7 @@ I expected that two servers behind one router would need different ports. With L
 
 **Not tested:**
 
-- **Real hardware and networks.** Many home routers are based on Linux, but not all of them, and mobile networks behave differently. In the worst case a connection uses the relay.
+- **Two real homes.** Many home routers are based on Linux, but not all of them, and mobile networks behave differently. In the worst case a connection uses the relay.
 - **A wrong clock on the Raspberry Pi.** It has no battery-backed clock. WireGuard rejects handshakes from a server whose clock has gone backwards, until the time is synchronised.
 - **More than 4 servers.**
 - **UDP limits on relays**, for example of cloud providers, and how much traffic a small VM can relay.
