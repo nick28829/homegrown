@@ -24,7 +24,7 @@ jobs:
       matrix:
         include:
           # One cluster at a time, to suit the runner's few CPUs.
-          - {name: every scenario once, run: make torture CLUSTERS=1}
+          - {name: every scenario once, run: make unit torture CLUSTERS=1}
           - {name: tester catches errors, run: make selftest}
     name: ${{ matrix.name }}
     defaults:

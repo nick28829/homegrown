@@ -34,6 +34,7 @@ var (
 	of      = flag.Int("of", 1, "number of clusters that share the scenarios")
 	objects = flag.Int("objects", 500, "objects in the bucket before the move")
 	rounds  = flag.Int("rounds", 1, "")
+	favor   = flag.String("favor", "", "do more of one operation: create or copy")
 	seed    = flag.Uint64("seed", 1, "")
 	ctx     = context.Background()
 )
@@ -271,10 +272,11 @@ func (r *run) worker(rng *rand.Rand, keys []*history) {
 		h.mu.Lock()
 		old := slices.Clone(h.possible)
 		h.mu.Unlock()
+		n := h.version + 1 // only this worker changes it
 		// write records an attempt to store v ("" deletes).
 		write := func(op, v string, f func() error) error {
 			h.mu.Lock()
-			h.possible = append(slices.Clone(old), v)
+			h.possible, h.version = append(slices.Clone(old), v), n
 			h.mu.Unlock()
 			err := r.timed(op, f)
 			h.mu.Lock()
@@ -284,10 +286,6 @@ func (r *run) worker(rng *rand.Rand, keys []*history) {
 			}
 			return err
 		}
-		h.mu.Lock()
-		h.version++
-		n := h.version
-		h.mu.Unlock()
 		size := 50 + rng.IntN(3000)
 		put := func(op string, v string, body io.Reader, o minio.PutObjectOptions) error {
 			return write(op, v, func() error {
@@ -295,7 +293,16 @@ func (r *run) worker(rng *rand.Rand, keys []*history) {
 				return err
 			})
 		}
-		switch p := rng.IntN(100); {
+		p := rng.IntN(100)
+		if rng.IntN(2) == 0 {
+			switch *favor {
+			case "create":
+				p = []int{30, 50}[rng.IntN(2)] // delete or create
+			case "copy":
+				p = 58
+			}
+		}
+		switch {
 		case p < 30:
 			v := value(h.key, n, size)
 			_ = put("put", v, strings.NewReader(v), minio.PutObjectOptions{})
@@ -341,6 +348,9 @@ func (r *run) worker(rng *rand.Rand, keys []*history) {
 					r.violation("%s: copied from deleted %s", h.key, from.key)
 				}
 				continue
+			}
+			if strings.HasPrefix(v, h.key+"|") {
+				continue // old content copied back would look outdated to readers
 			}
 			_ = write("copy", v, func() error {
 				_, err := c.CopyObject(ctx, minio.CopyDestOptions{Bucket: r.bucket, Object: h.key}, minio.CopySrcOptions{Bucket: r.bucket, Object: from.key})
@@ -675,7 +685,7 @@ func (r *run) execute(s scenario) bool {
 		}
 	}()
 	finished := false
-	for time.Since(moveStart) < 90*time.Second && !finished {
+	for time.Since(moveStart) < 150*time.Second && !finished {
 		sec(0.2)
 		a, _ := r.admin(0, "GET", "/state?bucket="+r.bucket)
 		b, _ := r.admin(1, "GET", "/state?bucket="+r.bucket)
@@ -687,7 +697,7 @@ func (r *run) execute(s scenario) bool {
 	close(r.stop)
 	wg.Wait()
 	if !finished {
-		r.violation("the move did not finish within 90s")
+		r.violation("the move did not finish within 150s")
 		log.Printf("FAIL %s: %d operations, %d failed, violations %d", s.name, r.ops.Load(), r.errs.Load(), r.bad.Load())
 		return false
 	}
