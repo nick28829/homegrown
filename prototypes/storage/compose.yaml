@@ -1,0 +1,36 @@
+name: s3-proto${CLUSTER:-1}
+x-rustfs: &rustfs
+  image: rustfs/rustfs:1.1.0
+  networks: [data]
+  environment: &env
+    RUSTFS_ADDRESS: 0.0.0.0:9000
+    RUSTFS_CONSOLE_ENABLE: "false"
+    RUSTFS_ACCESS_KEY: prototype
+    RUSTFS_SECRET_KEY: prototype-secret
+    RUSTFS_OBS_LOGGER_LEVEL: warn
+    RUSTFS_VOLUMES: http://t{1...3}:9000/data
+x-gateway: &gateway
+  image: s3-proto-gateway
+  build: .
+  networks: [data, control]
+x-gateway-env: &genv
+  ETCD: http://etcd:2379
+  GATEWAYS: g1,g2
+  BACKENDS: single=single:9000 pool=t1:9000,t2:9000,t3:9000
+  ACCESS: prototype
+  SECRET: prototype-secret
+  COPY_RATE: "${COPY_RATE:-150}"
+  UNSAFE: "${UNSAFE:-}"
+  DELAY: "${DELAY:-}"
+networks: {data: {}, control: {}}
+services:
+  etcd:
+    image: quay.io/coreos/etcd:v3.6.7
+    networks: [control]
+    command: [etcd, --listen-client-urls=http://0.0.0.0:2379, --advertise-client-urls=http://etcd:2379, --log-level=error]
+  single: {<<: *rustfs, environment: {<<: *env, RUSTFS_VOLUMES: /data}, ports: ["127.0.0.1:2${CLUSTER:-1}020:9000"]}
+  t1: {<<: *rustfs, hostname: t1, ports: ["127.0.0.1:2${CLUSTER:-1}021:9000"]}
+  t2: {<<: *rustfs, hostname: t2, ports: ["127.0.0.1:2${CLUSTER:-1}022:9000"]}
+  t3: {<<: *rustfs, hostname: t3, ports: ["127.0.0.1:2${CLUSTER:-1}023:9000"]}
+  g1: {<<: *gateway, environment: {<<: *genv, SELF: g1}, ports: ["127.0.0.1:2${CLUSTER:-1}001:9000", "127.0.0.1:2${CLUSTER:-1}011:9100"]}
+  g2: {<<: *gateway, environment: {<<: *genv, SELF: g2}, ports: ["127.0.0.1:2${CLUSTER:-1}002:9000", "127.0.0.1:2${CLUSTER:-1}012:9100"]}
