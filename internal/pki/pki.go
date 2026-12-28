@@ -192,6 +192,15 @@ func (i *Identity) Client() *tls.Config {
 	}
 }
 
+// Stranger only talks to servers of the garden, but does not say who it is.
+// Gateways use it to pass on requests from the internet, which must not get
+// the rights of a server.
+func (i *Identity) Stranger() *tls.Config {
+	c := i.Client()
+	c.Certificates = nil
+	return c
+}
+
 // JoinClient only talks to the garden with this fingerprint. root receives
 // the garden's certificate.
 func JoinClient(fingerprint string, root *[]byte) *tls.Config {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -45,6 +46,7 @@ type App struct {
 	Project  string
 	Name     string
 	Replicas int
+	Domains  []string `json:",omitempty"` // under which the internet reaches the app
 	Spec     Spec
 	Changed  time.Time
 }
@@ -83,6 +85,20 @@ func (a App) Check() error {
 		return errors.New("a health check needs a port")
 	case s.Health != "" && !urlPath.MatchString(s.Health):
 		return errors.New("the health check must be a path like /health")
+	}
+	if len(a.Domains) > 0 && s.Port == 0 {
+		return errors.New("an app with a domain needs a port")
+	}
+	if len(a.Domains) > maxDomains {
+		return fmt.Errorf("an app can have at most %d domains", maxDomains)
+	}
+	for i, d := range a.Domains {
+		if err := CheckDomain(d); err != nil {
+			return err
+		}
+		if slices.Contains(a.Domains[:i], d) {
+			return fmt.Errorf("the domain %s is there twice", d)
+		}
 	}
 	for k, v := range s.Env {
 		if !envName.MatchString(k) {
@@ -138,6 +154,7 @@ type Endpoint struct {
 	Project string
 	App     string
 	Address netip.Addr
+	Port    int `json:",omitempty"`
 	Ready   bool
 }
 
@@ -145,6 +162,7 @@ type Endpoint struct {
 type AppStatus struct {
 	App
 	State    AppState
+	Routes   []DomainStatus  `json:",omitempty"` // state of its domains
 	Replicas []ReplicaStatus `json:"Containers"`
 }
 

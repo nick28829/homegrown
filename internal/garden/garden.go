@@ -44,6 +44,7 @@ type Report struct {
 	MemoryMB       int
 	Runtime        string         `json:",omitempty"` // why this server cannot run containers
 	Replicas       []ReplicaState `json:",omitempty"`
+	Gateway        *GatewayState  `json:",omitempty"` // if it is one
 }
 
 // Member is a server that stores the control plane's data.
@@ -62,6 +63,8 @@ type Settings struct {
 	// ReplaceAfter is how long a voting server may be away before another
 	// one takes over its vote.
 	ReplaceAfter time.Duration
+	// Domain is where people reach the garden itself.
+	Domain string `json:",omitempty"`
 }
 
 // View is the control plane's answer to a report.
@@ -73,6 +76,8 @@ type View struct {
 	// Replicas are the containers that this server should run.
 	Replicas  []Replica
 	Endpoints []Endpoint // all containers of the garden
+	Gateways  []int      `json:",omitempty"` // servers that accept traffic from the internet
+	Routes    []Route    `json:",omitempty"` // only for gateways
 }
 
 // Reboot is the permission of one server to restart.
@@ -97,6 +102,7 @@ type NodeStatus struct {
 	Alive   bool
 	Voter   bool
 	Learner bool
+	Gateway bool
 	Report  Report
 }
 
