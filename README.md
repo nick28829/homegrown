@@ -3,13 +3,14 @@
 Homegrown turns servers you already have (cloud VMs, rack servers, Raspberry Pis) into one private cloud that runs containers, databases, object storage and functions.
 
 > [!WARNING]
-> Homegrown is at an early stage. Servers can form a garden, but it does not run any services yet. Only use it on servers without other workloads.
+> Homegrown is at an early stage. Servers can form a garden and run containers, but apps cannot be reached from the internet yet. Only use it on servers without other workloads.
 
 ## What works
 
 - Servers in different places join one private network, also behind home routers.
 - With three or more servers, the garden keeps working when any one of them fails.
 - Security updates install by themselves, and servers restart one at a time.
+- Containers spread across servers, move when a server fails or restarts, and find each other by name within a project. An update that does not work is undone.
 
 ## Try it
 
@@ -26,6 +27,14 @@ sudo homegrown token
 ```
 
 The second command prints the command to run on the next server. `sudo homegrown status` shows all servers and what the garden can survive.
+
+Run an app on the garden, from a server that is part of its control plane:
+
+```bash
+sudo homegrown deploy web --image nginx:alpine --port 80 --health / --replicas 2
+```
+
+`sudo homegrown apps` shows the containers. Others in the same project reach the app at `http://web`.
 
 ## More
 

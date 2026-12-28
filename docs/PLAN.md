@@ -243,7 +243,8 @@ Between sites, buckets are copied asynchronously, never as one stretched pool.
 - Long-running apps with replicas, health checks, rolling updates and automatic rollback; one-off and scheduled tasks.
 - The scheduler considers CPU architecture, memory, CPU, site and spreading. It stays deliberately simple: no plugins or custom scheduling language.
 - Each project gets its own network by default. Internal DNS names resolve within a project.
-- Default hardening: no privileged mode, reduced capabilities, a system call filter and user namespaces. `sandbox = "gvisor"` adds stronger isolation.
+- A container whose server is silent for 45 s starts on another one. A server that is cut off keeps running its containers, so for a while there can be more of them than wanted.
+- Default hardening: no privileged mode, reduced capabilities, a system call filter, AppArmor and user namespaces. Containers cannot reach the servers' own services or the cloud provider's metadata address. `sandbox = "gvisor"` adds stronger isolation.
 
 Projects separate teams that broadly trust each other. v1 is **not** meant for running hostile code from strangers.
 
@@ -315,6 +316,11 @@ Each milestone ends with something usable.
 
 **M2: Containers.** Scheduler, HTTPS, projects and roles, UI and OpenTofu provider. **First public alpha.**
 *Done when* someone outside the project deploys an app from the docs alone.
+*Containers work since 2026-12-28:* scheduling, updates with automatic undo, private networks and names per project, and moving before a server restarts. Still to do:
+- HTTPS, projects with roles, UI and OpenTofu provider
+- volumes, secrets, private registries, scheduled tasks and gVisor
+- looking up names while the agent restarts, which now fails for a moment
+- limits for the disk space of containers
 
 **M3: Object storage.** Gateway, RustFS driver and the replication framework.
 *Done when* one server can be lost with no failed reads, and growth from 1 to 3 servers is automatic.
