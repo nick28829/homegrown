@@ -1,8 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -197,6 +200,102 @@ var scenarios = []scenario{
 		pi.powerOn()
 		w.settle(vm, 40*time.Second, "vm", "home", "pi")
 	}},
+	{"containers survive a lost server", func(w *world) {
+		vm, home, pi := three(w)
+		w.settle(vm, 60*time.Second, "vm", "home", "pi")
+		_, err := vm.cli("deploy", "web", "--image", "v1", "--port", "80", "--replicas", "2")
+		must(err)
+		w.ready(vm, "web", "v1", 2, 40*time.Second)
+		all := map[string]*node{"vm": vm, "home": home, "pi": pi}
+		// The control plane also has to choose a new leader.
+		victim := all[where(vm, "web")[0]]
+		ask := vm
+		if victim == vm {
+			ask = home
+		}
+		stop := w.watch(ask, "web")
+		victim.crash()
+		d := w.within("two containers work without "+victim.name, 100*time.Second, func() bool {
+			at := where(ask, "web")
+			return len(at) == 2 && !slices.Contains(at, victim.name) && len(ready(ask, "web", "v1")) == 2
+		})
+		least := stop()
+		w.fact("replaced after %.0fs, at least %d of 2 ready", d.Seconds(), least)
+		if least < 1 {
+			w.fail("no container was left")
+		}
+		victim.powerOn()
+		w.within("the old container is gone", 40*time.Second, func() bool { return victim.containers() == 0 })
+	}},
+	{"containers without a control plane", func(w *world) {
+		vm, home, pi := three(w)
+		w.settle(vm, 60*time.Second, "vm", "home", "pi")
+		_, err := vm.cli("deploy", "web", "--image", "v1", "--replicas", "3")
+		must(err)
+		w.ready(vm, "web", "v1", 3, 40*time.Second)
+		vm.crash()
+		home.crash()
+		// Pi restarts alone and must continue from what it has stored.
+		pi.crash()
+		pi.powerOn()
+		w.within("the container on pi runs again", 20*time.Second, func() bool { return pi.running() == 1 })
+		time.Sleep(20 * time.Second)
+		if pi.running() != 1 {
+			w.fail("pi stopped its container")
+		}
+		vm.powerOn()
+		home.powerOn()
+		w.ready(vm, "web", "v1", 3, 100*time.Second)
+	}},
+	{"update an app", func(w *world) {
+		vm, _, _ := three(w)
+		deploy := func(image string) {
+			_, err := vm.cli("deploy", "web", "--image", image, "--port", "80", "--replicas", "2")
+			must(err)
+		}
+		deploy("v1")
+		w.ready(vm, "web", "v1", 2, 60*time.Second)
+		stop := w.watch(vm, "web")
+		deploy("v2")
+		d := w.ready(vm, "web", "v2", 2, 60*time.Second)
+		w.fact("updated after %.0fs, at least %d of 2 ready", d.Seconds(), stop())
+		_, err := vm.cli("delete", "web")
+		must(err)
+		w.within("all containers are gone", 40*time.Second, func() bool {
+			n := 0
+			for _, s := range w.nodes {
+				n += s.containers()
+			}
+			return n == 0
+		})
+	}},
+	{"containers move before a restart", func(w *world) {
+		vm, home, pi := three(w, "--window", "never")
+		w.settle(vm, 60*time.Second, "vm", "home", "pi")
+		_, err := vm.cli("deploy", "web", "--image", "v1")
+		must(err)
+		w.ready(vm, "web", "v1", 1, 40*time.Second)
+		first := where(vm, "web")[0]
+		n := map[string]*node{"vm": vm, "home": home, "pi": pi}[first]
+		ask := home
+		if n == home {
+			ask = pi
+		}
+		stop := w.watch(ask, "web")
+		must(os.WriteFile(n.dir("host/reboot-required"), nil, 0o600))
+		_, err = vm.cli("window", "always")
+		must(err)
+		w.within(first+" is asked to restart", 90*time.Second, func() bool {
+			_, err := os.Stat(n.dir("host/rebooting"))
+			return err == nil
+		})
+		if n.containers() != 0 {
+			w.fail("%s restarts although it still runs the container", first)
+		}
+		if least := stop(); least < 1 {
+			w.fail("the app was away while it moved")
+		}
+	}},
 	{"join tokens", func(w *world) {
 		vm, home, pi := w.vm("vm", 1), w.home("home", 1), w.home("pi", 2)
 		other := w.vm("other", 9)
@@ -280,4 +379,82 @@ func voters(st garden.Status) string {
 		}
 	}
 	return strings.Join(names, " ")
+}
+
+func apps(n *node) []garden.AppStatus {
+	var all []garden.AppStatus
+	if out, err := n.cli("apps", "--json"); err == nil {
+		_ = json.Unmarshal([]byte(out), &all)
+	}
+	return all
+}
+
+// where lists the servers of an app's containers.
+func where(n *node, app string) (names []string) {
+	for _, a := range apps(n) {
+		for _, r := range a.Replicas {
+			if a.Name == app {
+				names = append(names, r.Node)
+			}
+		}
+	}
+	return names
+}
+
+// ready lists the servers on which an app works. The image may be empty.
+func ready(n *node, app, image string) []string { return readyIn(apps(n), app, image) }
+
+func readyIn(all []garden.AppStatus, app, image string) (names []string) {
+	for _, a := range all {
+		for _, r := range a.Replicas {
+			if a.Name == app && r.Ready && (image == "" || a.Spec.Image == image && r.Current) {
+				names = append(names, r.Node)
+			}
+		}
+	}
+	return names
+}
+
+func (w *world) ready(ask *node, app, image string, count int, limit time.Duration) time.Duration {
+	return w.within(fmt.Sprintf("%d containers of %s %s work", count, app, image), limit, func() bool {
+		return len(ready(ask, app, image)) == count && len(where(ask, app)) == count
+	})
+}
+
+// watch counts the ready containers until the returned function is called.
+// Moments without an answer from the control plane do not count.
+func (w *world) watch(ask *node, app string) func() int {
+	done, least := make(chan struct{}), make(chan int, 1)
+	go func() {
+		low := 1000
+		for {
+			if all := apps(ask); all != nil {
+				low = min(low, len(readyIn(all, app, "")))
+			}
+			select {
+			case <-done:
+				least <- low
+				return
+			case <-time.After(300 * time.Millisecond):
+			}
+		}
+	}()
+	return func() int { close(done); return <-least }
+}
+
+// containers counts what is on the server, running or not.
+func (n *node) containers() int {
+	all, _ := os.ReadDir(n.dir("host/containers"))
+	return len(all)
+}
+
+func (n *node) running() (count int) {
+	boot, _ := os.ReadFile(n.dir("host/boot-id"))
+	all, _ := os.ReadDir(n.dir("host/containers"))
+	for _, f := range all {
+		if b, _ := os.ReadFile(n.dir("host/containers/" + f.Name())); string(b) == string(boot) {
+			count++
+		}
+	}
+	return count
 }
