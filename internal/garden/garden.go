@@ -40,6 +40,10 @@ type Report struct {
 	SlowDisk       bool // on an SD card, which etcd would wear out
 	ControlReady   bool // takes part in the control plane and is up to date
 	Paths          map[int]network.Status
+	Arch           string // as Go calls it
+	MemoryMB       int
+	Runtime        string         `json:",omitempty"` // why this server cannot run containers
+	Replicas       []ReplicaState `json:",omitempty"`
 }
 
 // Member is a server that stores the control plane's data.
@@ -66,6 +70,9 @@ type View struct {
 	Nodes    []Node
 	Members  []Member
 	Reboot   bool // the server should restart now
+	// Replicas are the containers that this server should run.
+	Replicas  []Replica
+	Endpoints []Endpoint // all containers of the garden
 }
 
 // Reboot is the permission of one server to restart.
@@ -73,6 +80,8 @@ type Reboot struct {
 	Node   int
 	BootID string // before the restart
 	At     time.Time
+	// Ready is set once the server's containers run elsewhere.
+	Ready bool
 }
 
 // Status describes the whole garden for people.

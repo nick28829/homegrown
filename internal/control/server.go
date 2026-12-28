@@ -36,6 +36,7 @@ type Config struct {
 	Members []garden.Member
 	// Addresses returns where a new server may reach this one.
 	Addresses func() []netip.Addr
+	Images    Images
 }
 
 type Server struct {
@@ -198,6 +199,9 @@ func (s *Server) controller(ctx context.Context) {
 func (s *Server) reconcile(ctx context.Context) error {
 	st, err := s.status(ctx)
 	if err != nil {
+		return err
+	}
+	if err := s.scheduleApps(ctx, st); err != nil {
 		return err
 	}
 	members, ids, err := s.members(ctx)

@@ -179,7 +179,12 @@ func (s *Server) report(ctx context.Context, id int, certHash string, p garden.R
 	for _, n := range st.Nodes {
 		v.Nodes = append(v.Nodes, n.Node)
 	}
-	v.Reboot = st.Reboot != nil && st.Reboot.Node == id && st.Reboot.BootID == p.BootID
+	a, err := s.apps(ctx)
+	if err != nil {
+		return v, err
+	}
+	containers(&v, st, a, id)
+	v.Reboot = st.Reboot != nil && st.Reboot.Ready && st.Reboot.Node == id && st.Reboot.BootID == p.BootID
 	return v, nil
 }
 

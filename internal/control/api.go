@@ -74,6 +74,21 @@ func (s *Server) Handler(admin bool) http.Handler {
 			}
 			return nil, s.setWindow(r.Context(), w)
 		}))
+		m.HandleFunc("GET /v1/apps", handle(func(r *http.Request) (any, error) { return s.appStatus(r.Context()) }))
+		m.HandleFunc("PUT /v1/projects/{project}/apps/{name}", handle(func(r *http.Request) (any, error) {
+			var a garden.App
+			if err := json.NewDecoder(r.Body).Decode(&a); err != nil {
+				return nil, failure{400, err.Error()}
+			}
+			a.Project, a.Name = r.PathValue("project"), r.PathValue("name")
+			return nil, s.deploy(r.Context(), a)
+		}))
+		m.HandleFunc("DELETE /v1/projects/{project}/apps/{name}", handle(func(r *http.Request) (any, error) {
+			return nil, s.deleteApp(r.Context(), r.PathValue("project"), r.PathValue("name"))
+		}))
+		m.HandleFunc("GET /v1/containers/{id}", handle(func(r *http.Request) (any, error) {
+			return s.Replica(r.Context(), r.PathValue("id"))
+		}))
 		return m
 	}
 	m.HandleFunc("POST /v1/join", handle(func(r *http.Request) (any, error) {
@@ -129,7 +144,7 @@ func caller(r *http.Request) (int, string, error) {
 
 func handle(f func(*http.Request) (any, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer cancel()
 		r = r.WithContext(ctx)
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
@@ -160,6 +175,30 @@ func Unavailable(others string) error {
 		return failure{503, "the control plane is not available"}
 	}
 	return failure{503, "this server cannot do that at the moment. Try it on: " + others}
+}
+
+// NotFound turns an error into an answer.
+func NotFound(err error) error {
+	if err == nil {
+		return nil
+	}
+	return failure{404, err.Error()}
+}
+
+// FromControlPlane checks that a voting server sent the request. Other servers
+// must not read what they do not run.
+func FromControlPlane(r *http.Request, v garden.View) error {
+	id, hash, err := caller(r)
+	if err != nil {
+		return err
+	}
+	n, ok := v.Node(id)
+	for _, m := range v.Members {
+		if ok && m.ID == id && !m.Learner && n.CertHash == hash {
+			return nil
+		}
+	}
+	return failure{403, "only the control plane may do this"}
 }
 
 // Unreachable is the answer when no server of the control plane replied.
