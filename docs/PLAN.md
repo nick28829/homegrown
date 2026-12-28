@@ -35,7 +35,7 @@ These are smaller or follow from the decisions above, and are still open to chan
 |---|---|---|
 | State store | etcd, embedded in our binary | Provides the leases, compare-and-swap and watches that Patroni's design relies on |
 | Container runtime | containerd | Usable directly from Go, no Docker daemon needed |
-| HTTPS routing | Caddy, embedded | Automatic certificates, written in Go |
+| HTTPS routing | CertMagic, the certificate library of Caddy, with a small proxy of our own | Automatic certificates that all gateways share. All of Caddy would add much that we do not use |
 | Postgres backups | pgBackRest | Reported abandoned in April 2026, but active again: the repository had commits this week |
 | Supported systems | Debian 13, Ubuntu 24.04 and 26.04, on amd64 and arm64 | Small enough to test properly |
 | UI | React and TypeScript, served by our binary | Nothing extra to deploy |
@@ -110,7 +110,12 @@ Homegrown takes over the server, so installation first checks for a supported OS
 
 ### Public access
 
-You pick one or more gateways and point a DNS record at them, for example `*.cloud.example.com`. Homegrown checks the record and obtains certificates. A garden without any public server needs port forwarding or one small VM as gateway.
+You pick one or more gateways and point a DNS record at them, for example `*.cloud.example.com`. Homegrown checks the record and obtains certificates from Let's Encrypt. A garden without any public server needs port forwarding or one small VM as gateway.
+
+- **Certificates** are stored in the control plane, and only gateways can read them. Each gateway keeps a copy, so sites stay online without the control plane.
+- **Several gateways** need a DNS record for each of them. Browsers then use another one when a gateway fails, but some other programs do not.
+- **Domains** belong to one app at a time. The garden itself can have one too, where people sign in and later use the UI.
+- **v1 limit:** only HTTP and HTTPS, and no wildcard certificates, which would need access to the DNS provider.
 
 ### Updates
 
@@ -265,8 +270,11 @@ Projects separate teams that broadly trust each other. v1 is **not** meant for r
 | Operator | Garden | Manage servers, sites, gateways, users and updates |
 
 - People sign in with a password and optional second factor. Company sign-in (OIDC) follows after v1.
-- CI and OpenTofu use machine tokens that are limited to a project and expire.
-- Every change is recorded in an audit log.
+- New people get an invitation that works once. It carries the garden's certificate fingerprint like a join token, so it also works before the garden has a domain.
+- CI and OpenTofu use machine tokens that are limited to a project and expire. They can be viewers or developers.
+- Every change is recorded in an audit log, in the same step as the change itself. The latest 10,000 entries are kept.
+- Root on a server of the control plane may do everything. That is how the first operator is added.
+- API for people: `/api/v1` on TCP 7443 of every server that is reachable, and on the garden's domain. Servers talk to each other under `/v1`, which needs a server's certificate and is not reachable through gateways.
 - Secrets are encrypted in etcd. A server receives only the secrets of workloads assigned to it.
 
 ## 10. OpenTofu
@@ -316,8 +324,11 @@ Each milestone ends with something usable.
 
 **M2: Containers.** Scheduler, HTTPS, projects and roles, UI and OpenTofu provider. **First public alpha.**
 *Done when* someone outside the project deploys an app from the docs alone.
-*Containers work since 2026-12-28:* scheduling, updates with automatic undo, private networks and names per project, and moving before a server restarts. Still to do:
-- HTTPS, projects with roles, UI and OpenTofu provider
+*Containers work since 2026-12-28:* scheduling, updates with automatic undo, private networks and names per project, and moving before a server restarts.
+*HTTPS, projects and roles work since 2026-12-28:* gateways with shared certificates, users, machine tokens, an audit log, and commands from any computer. Certificates were only tested with Let's Encrypt's test server so far. Still to do:
+- UI and OpenTofu provider
+- second factor for people
+- gateways that accept connections while the agent restarts, which now takes about a second
 - volumes, secrets, private registries, scheduled tasks and gVisor
 - looking up names while the agent restarts, which now fails for a moment
 - limits for the disk space of containers

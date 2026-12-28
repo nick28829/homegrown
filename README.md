@@ -3,7 +3,7 @@
 Homegrown turns servers you already have (cloud VMs, rack servers, Raspberry Pis) into one private cloud that runs containers, databases, object storage and functions.
 
 > [!WARNING]
-> Homegrown is at an early stage. Servers can form a garden and run containers, but apps cannot be reached from the internet yet. Only use it on servers without other workloads.
+> Homegrown is at an early stage. Servers can form a garden, run containers and serve them over HTTPS, but there is no storage for them, no web interface and no release yet. Only use it on servers without other workloads.
 
 ## What works
 
@@ -11,6 +11,8 @@ Homegrown turns servers you already have (cloud VMs, rack servers, Raspberry Pis
 - With three or more servers, the garden keeps working when any one of them fails.
 - Security updates install by themselves, and servers restart one at a time.
 - Containers spread across servers, move when a server fails or restarts, and find each other by name within a project. An update that does not work is undone.
+- Apps get HTTPS under their own domain, through one or more servers that you choose as gateways.
+- People sign in from any computer and have a role in each project. CI uses tokens that expire. An audit log shows who changed what.
 
 ## Try it
 
@@ -35,6 +37,46 @@ sudo homegrown deploy web --image nginx:alpine --port 80 --health / --replicas 2
 ```
 
 `sudo homegrown apps` shows the containers. Others in the same project reach the app at `http://web`.
+
+### Serve it on the internet
+
+Choose a server with a public address as gateway, open TCP 80 and 443 there, and point a DNS record at it. Certificates come from Let's Encrypt.
+
+```bash
+sudo homegrown gateway add SERVER
+```
+
+```bash
+sudo homegrown deploy web --image nginx:alpine --port 80 --health / --replicas 2 --domain shop.example.com
+```
+
+`deploy` always describes the whole app, so repeat the options that should stay. `sudo homegrown apps` says when the domain works, or what is missing.
+
+### Work with others
+
+Add an operator, who may do everything, or leave the option out for someone who only works in projects:
+
+```bash
+sudo homegrown user add anna --operator
+```
+
+This prints an invitation. Anna runs it on any computer with the `homegrown` program (Linux or macOS), chooses a password, and can use the same commands from there, without `sudo`.
+
+```bash
+homegrown project add shop
+```
+
+```bash
+homegrown project grant shop ben developer
+```
+
+| Role | Can do |
+|---|---|
+| `viewer` | See apps and logs, but not the values of variables |
+| `developer` | Also deploy and delete apps |
+| `admin` | Also manage members and tokens, and delete the project |
+
+For CI, `homegrown machine add NAME --project shop` prints a token. With it in the variable `HOMEGROWN_TOKEN`, all commands act on the garden in that role. `homegrown audit` shows who changed what.
 
 ## More
 
