@@ -3,10 +3,16 @@ package workload
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"homegrown.tech/internal/garden"
@@ -63,7 +69,52 @@ func (f Fake) Wait(ctx context.Context, id string) (string, error) {
 	}
 }
 
+// answering holds the web servers of containers that listen on a port. They
+// live in the agent, so that they pause when it stops.
+var answering = struct {
+	sync.Mutex
+	all map[string]*http.Server
+}{all: map[string]*http.Server{}}
+
+func fakeAddress(do string, a string) error {
+	out, err := exec.Command("ip", "addr", do, a+"/32", "dev", "lo").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%w: %s", err, out)
+	}
+	return nil
+}
+
+// answer makes a container answer with its image and address.
+func answer(c Container) error {
+	answering.Lock()
+	defer answering.Unlock()
+	if answering.all[c.ID] != nil {
+		return nil
+	}
+	if err := fakeAddress("replace", c.Address.String()); err != nil {
+		return err
+	}
+	l, err := net.Listen("tcp", netip.AddrPortFrom(c.Address, uint16(c.Spec.Port)).String()) //nolint:gosec // checked on deploy
+	if err != nil {
+		return err
+	}
+	text := c.Spec.Image + " " + c.Address.String() + "\n"
+	s := &http.Server{ReadHeaderTimeout: time.Second, Addr: c.Address.String(), Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, text)
+	})}
+	answering.all[c.ID] = s
+	go func() { _ = s.Serve(l) }()
+	return nil
+}
+
 func (f Fake) Remove(_ context.Context, id string, _ time.Duration) error {
+	answering.Lock()
+	if s := answering.all[id]; s != nil {
+		_ = s.Close()
+		_ = fakeAddress("del", s.Addr)
+		delete(answering.all, id)
+	}
+	answering.Unlock()
 	if err := os.Remove(f.file(id)); !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -75,6 +126,9 @@ func (f Fake) Clean(context.Context, []string) error { return nil }
 func (f Fake) Check(_ context.Context, c Container) error {
 	if strings.Contains(c.Spec.Image, "broken") {
 		return errors.New("nothing answers")
+	}
+	if c.Spec.Port > 0 {
+		return answer(c)
 	}
 	return nil
 }

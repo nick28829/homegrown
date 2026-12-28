@@ -296,12 +296,15 @@ var scenarios = []scenario{
 			w.fail("the app was away while it moved")
 		}
 	}},
+	{"https", https},
+	{"renew certificates", renew},
+	{"people and machines", people},
 	{"join tokens", func(w *world) {
 		vm, home, pi := w.vm("vm", 1), w.home("home", 1), w.home("pi", 2)
 		other := w.vm("other", 9)
 		vm.init()
 		other.init()
-		t := vm.token()
+		t := vm.joinToken()
 		if _, err := home.cli("join", "--name", "vm", "--force", "--no-start", t); err == nil {
 			w.fail("two servers have the same name")
 		}
@@ -312,7 +315,7 @@ var scenarios = []scenario{
 			w.fail("a token worked twice: %v", err)
 		}
 		// A token whose address leads to another garden.
-		parsed, err := garden.ParseToken(vm.token())
+		parsed, err := garden.ParseToken(vm.joinToken())
 		must(err)
 		parsed.Addresses = []string{"5.0.0.9:7443"}
 		if _, err := pi.cli("join", "--name", "pi", "--force", "--no-start", parsed.String()); err == nil || !strings.Contains(err.Error(), "another garden") {
@@ -320,7 +323,7 @@ var scenarios = []scenario{
 		}
 		// Joins at the same moment get different numbers.
 		late := w.vm("late", 3)
-		t1, t2 := vm.token(), vm.token()
+		t1, t2 := vm.joinToken(), vm.joinToken()
 		done := make(chan error, 1)
 		go func() {
 			_, err := pi.cli("join", "--name", "pi", "--force", "--no-start", t1)
@@ -355,7 +358,7 @@ nft insert rule ip filter pass iifname "up0" tcp dport 7443 accept
 nft add chain ip nat pre '{ type nat hook prerouting priority dstnat; }'
 nft add rule ip nat pre iifname "up0" tcp dport 7443 dnat to 192.168.1.10`)
 		home.init("--public", "none")
-		t, err := garden.ParseToken(home.token())
+		t, err := garden.ParseToken(home.joinToken())
 		must(err)
 		t.Addresses = []string{"6.0.0.1:7443"}
 		_, err = vm.cli("join", "--name", "vm", "--force", "--no-start", t.String())

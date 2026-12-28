@@ -73,11 +73,17 @@ func (w *world) run(s scenario) {
 				if n.agent != nil {
 					out, err := n.cli("status")
 					w.logf("%s: %v\n%s", n.name, err, out)
+					out, err = n.cli("apps")
+					w.logf("%s: %v\n%s", n.name, err, out)
 				}
 			}
 		}
 		for _, n := range w.nodes {
 			n.stopAgent(syscall.SIGKILL)
+		}
+		for _, c := range w.tools {
+			_ = c.Process.Kill()
+			_ = c.Wait()
 		}
 	}()
 	w.addNS("inet")

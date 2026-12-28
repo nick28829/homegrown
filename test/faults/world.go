@@ -24,6 +24,7 @@ type world struct {
 	start time.Time
 	log   *os.File
 	nodes []*node
+	tools []*exec.Cmd // that are not agents
 
 	mu     sync.Mutex
 	facts  []string
@@ -36,6 +37,8 @@ type node struct {
 	boots  int
 	agent  *exec.Cmd
 	exited chan struct{}
+	token  string // of a machine
+	env    []string
 }
 
 type stop struct{ error }
@@ -149,15 +152,21 @@ func (n *node) newBoot() {
 
 func (n *node) command(ctx context.Context, args ...string) *exec.Cmd {
 	c := exec.CommandContext(ctx, "ip", append([]string{"netns", "exec", n.w.ns(n.name), "/homegrown"}, args...)...)
-	c.Env = append(os.Environ(), "HOMEGROWN_DIR="+n.dir("data"), "HOMEGROWN_SOCKET="+n.dir("admin.sock"), "HOMEGROWN_TEST_HOST="+n.dir("host"))
+	c.Env = append(os.Environ(), "HOMEGROWN_DIR="+n.dir("data"), "HOMEGROWN_SOCKET="+n.dir("admin.sock"), "HOMEGROWN_TEST_HOST="+n.dir("host"),
+		"HOMEGROWN_LOGIN="+n.dir("login.json"), "HOMEGROWN_TOKEN="+n.token)
+	c.Env = append(c.Env, n.env...)
 	return c
 }
 
 // cli runs a command on the server.
-func (n *node) cli(args ...string) (string, error) {
+func (n *node) cli(args ...string) (string, error) { return n.typed("", args...) }
+
+// typed runs a command that asks for something.
+func (n *node) typed(input string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	c := n.command(ctx, args...)
+	c.Stdin = strings.NewReader(input)
 	var stdout, stderr strings.Builder
 	c.Stdout, c.Stderr = &stdout, &stderr
 	err := c.Run()
@@ -177,14 +186,14 @@ func (n *node) init(args ...string) {
 	})
 }
 
-func (n *node) token() string {
+func (n *node) joinToken() string {
 	out, err := n.cli("token")
 	must(err)
 	return strings.TrimSpace(strings.TrimPrefix(out, "homegrown join "))
 }
 
 func (n *node) join(via *node, args ...string) {
-	_, err := n.cli(append([]string{"join", "--name", n.name, "--force", "--no-start", via.token()}, args...)...)
+	_, err := n.cli(append([]string{"join", "--name", n.name, "--force", "--no-start", via.joinToken()}, args...)...)
 	must(err)
 	n.startAgent()
 }
