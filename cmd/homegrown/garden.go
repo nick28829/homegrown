@@ -117,6 +117,34 @@ func localText(local agent.Local) string {
 	return b.String()
 }
 
+func gatewayText(st garden.Status) string {
+	var b strings.Builder
+	for _, n := range st.Nodes {
+		if !n.Gateway {
+			continue
+		}
+		state := "works"
+		switch g := n.Report.Gateway; {
+		case !n.Alive:
+			state = "away"
+		case g == nil:
+			state = "starting"
+		case g.Problem != "":
+			state = g.Problem
+		}
+		_, _ = fmt.Fprintf(&b, "Gateway %s: %s\n", n.Name, state)
+		if g := n.Report.Gateway; st.Settings.Domain != "" && n.Alive && g != nil && g.Problem == "" {
+			if text, ok := g.Domains[st.Settings.Domain]; ok && text != "" {
+				_, _ = fmt.Fprintf(&b, "  %s: %s\n", st.Settings.Domain, text)
+			}
+		}
+	}
+	if d := st.Settings.Domain; d != "" {
+		_, _ = fmt.Fprintf(&b, "Domain of the garden: %s\n", d)
+	}
+	return b.String()
+}
+
 func statusText(st garden.Status, local agent.Local, now time.Time) string {
 	var b strings.Builder
 	w := tabwriter.NewWriter(&b, 0, 0, 3, ' ', 0)
@@ -150,7 +178,7 @@ func statusText(st garden.Status, local agent.Local, now time.Time) string {
 	if s := st.Settings.Window.String(); s != "always" && s != "never" {
 		b.WriteString(" UTC")
 	}
-	b.WriteString("\n")
+	b.WriteString("\n" + gatewayText(st))
 	if r := st.Reboot; r != nil && now.Sub(r.At) > 15*time.Minute {
 		for _, n := range st.Nodes {
 			if n.ID == r.Node {

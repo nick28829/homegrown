@@ -64,6 +64,36 @@ func (c *cli) table(header string, rows [][]string) error {
 	return c.print("%s", b.String())
 }
 
+func (c *cli) gateway(ctx context.Context, args []string) error {
+	return c.sub(ctx, "gateway", args, map[string]func(context.Context, []string) error{
+		"add": c.simple("gateway add", []string{"SERVER"}, func(a []string) (string, string, any, string) {
+			return "PUT", path("gateways", a[0]), nil, a[0] + ` accepts traffic from the internet from now on. It needs TCP 80 and 443 open.
+Certificates come from Let's Encrypt. By using a gateway you accept its terms: https://letsencrypt.org/repository/`
+		}),
+		"remove": c.simple("gateway remove", []string{"SERVER"}, func(a []string) (string, string, any, string) {
+			return "DELETE", path("gateways", a[0]), nil, a[0] + " is no longer a gateway."
+		}),
+	})
+}
+
+func (c *cli) domain(ctx context.Context, args []string) error {
+	rest, err := c.flags(flag.NewFlagSet("domain", flag.ContinueOnError), args, 1, "domain DOMAIN, or: homegrown domain none")
+	if err != nil {
+		return err
+	}
+	d := rest[0]
+	if d == "none" {
+		d = ""
+	}
+	if err := c.call(ctx, "PUT", path("domain"), d, nil); err != nil {
+		return err
+	}
+	if d == "" {
+		return c.print("The garden has no domain any more.\n")
+	}
+	return c.print("People can sign in with: homegrown login %s\nThis works once its DNS record leads to a gateway. To check, run: homegrown status\n", d)
+}
+
 func (c *cli) user(ctx context.Context, args []string) error {
 	return c.sub(ctx, "user", args, map[string]func(context.Context, []string) error{
 		"add": func(ctx context.Context, args []string) error {

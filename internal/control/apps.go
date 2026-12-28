@@ -183,6 +183,9 @@ func (s *Server) appStatus(ctx context.Context, by actor) ([]garden.AppStatus, e
 				v.State.Working = &w
 			}
 		}
+		for _, d := range app.Domains {
+			v.Routes = append(v.Routes, domainStatus(st, d))
+		}
 		for _, r := range a.Replicas {
 			if r.AppKey() != app.Key() {
 				continue
@@ -225,7 +228,11 @@ func (s *Server) deploy(ctx context.Context, by actor, app garden.App) error {
 		if err != nil && !isNotFound(err) {
 			return err
 		}
-		ops := []clientv3.Op{put(key, app)}
+		cmps, ops, err := s.claim(ctx, app.Key(), old.Domains, app.Domains)
+		if err != nil {
+			return err
+		}
+		ops = append(ops, put(key, app))
 		// Deploying a version again that did not work gives it another chance.
 		var state garden.AppState
 		if err := s.get(ctx, keyStates+app.Key(), &state); err != nil && !isNotFound(err) {
@@ -236,7 +243,7 @@ func (s *Server) deploy(ctx context.Context, by actor, app garden.App) error {
 			ops = append(ops, put(keyStates+app.Key(), state), clientv3.OpPut(keyPlan, ""))
 		}
 		ok, err := s.change(ctx, garden.Change{By: by.name, Action: "deploy app", Project: app.Project, Target: app.Name},
-			[]clientv3.Cmp{at(key, rev), present(keyProjects + app.Project)}, ops...)
+			append(cmps, at(key, rev), present(keyProjects+app.Project)), ops...)
 		if err != nil || ok {
 			return err
 		}
@@ -255,7 +262,11 @@ func (s *Server) deleteApp(ctx context.Context, by actor, project, name string) 
 		if err != nil {
 			return err
 		}
-		ok, err := s.change(ctx, garden.Change{By: by.name, Action: "delete app", Project: project, Target: name}, []clientv3.Cmp{at(key, rev)}, clientv3.OpDelete(key))
+		ops := []clientv3.Op{clientv3.OpDelete(key)}
+		for _, d := range old.Domains {
+			ops = append(ops, clientv3.OpDelete(keyDomains+d))
+		}
+		ok, err := s.change(ctx, garden.Change{By: by.name, Action: "delete app", Project: project, Target: name}, []clientv3.Cmp{at(key, rev)}, ops...)
 		if err != nil || ok {
 			return err
 		}

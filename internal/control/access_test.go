@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	clientv3 "go.etcd.io/etcd/client/v3"
 	"go.etcd.io/etcd/server/v3/embed"
 	"go.etcd.io/etcd/server/v3/etcdserver/api/v3client"
 
@@ -122,7 +123,7 @@ func TestAccess(t *testing.T) {
 		people[role] = as(role, false)
 		root.must("PUT", "/api/v1/projects/shop/members/"+role, role, nil)
 	}
-	app := garden.App{Replicas: 1, Spec: garden.Spec{Image: "x", Port: 80, MemoryMB: 64, Env: map[string]string{"PASSWORD": "secret"}}}
+	app := garden.App{Replicas: 1, Domains: []string{"shop.example.com"}, Spec: garden.Spec{Image: "x", Port: 80, MemoryMB: 64, Env: map[string]string{"PASSWORD": "secret"}}}
 	people[develop].must("PUT", "/api/v1/projects/shop/apps/web", app, nil)
 
 	t.Run("every route", func(t *testing.T) {
@@ -181,6 +182,23 @@ func TestAccess(t *testing.T) {
 		if a, b := people[viewer].call("GET", "/api/v1/containers/abc/logs", nil, nil), people["nobody"].call("GET", "/api/v1/containers/abc/logs", nil, nil); a != 200 || b != 404 {
 			t.Errorf("logs: %d %d", a, b)
 		}
+	})
+
+	t.Run("domains belong to one app", func(t *testing.T) {
+		if code := root.call("PUT", "/api/v1/projects/bank/apps/web", app, nil); code != 409 {
+			t.Errorf("bank took the domain of shop: %d", code)
+		}
+		if code := root.call("PUT", "/api/v1/domain", "shop.example.com", nil); code != 409 {
+			t.Errorf("the garden took the domain of shop: %d", code)
+		}
+		other := app
+		other.Domains = []string{"new.example.com"}
+		people[develop].must("PUT", "/api/v1/projects/shop/apps/web", other, nil)
+		root.must("PUT", "/api/v1/projects/bank/apps/web", app, nil)
+		root.must("DELETE", "/api/v1/projects/bank/apps/web", nil, nil)
+		root.must("PUT", "/api/v1/domain", "shop.example.com", nil)
+		root.must("PUT", "/api/v1/domain", "", nil)
+		people[develop].must("PUT", "/api/v1/projects/shop/apps/web", app, nil)
 	})
 
 	t.Run("machine tokens", func(t *testing.T) {
@@ -292,6 +310,10 @@ func TestAccess(t *testing.T) {
 		if code := root.call("PUT", "/api/v1/projects/shop/apps/web", app, nil); code != 404 {
 			t.Errorf("deployed to a deleted project: %d", code)
 		}
+		r, err := s.db.Get(ctx, keyDomains, clientv3.WithPrefix())
+		if err != nil || len(r.Kvs) != 0 {
+			t.Errorf("domains are left: %v %v", r, err)
+		}
 	})
 
 	t.Run("audit log", func(t *testing.T) {
@@ -310,6 +332,50 @@ func TestAccess(t *testing.T) {
 		}
 		if !slices.IsSortedFunc(all, func(a, b garden.Change) int { return b.At.Compare(a.At) }) {
 			t.Error("the log is not sorted")
+		}
+	})
+
+	t.Run("certificates", func(t *testing.T) {
+		q := garden.CertRequest{Op: garden.CertStore, Key: "certificates/a/a.key", Value: []byte("key")}
+		if _, err := s.certs(ctx, 1, "h", q); err == nil {
+			t.Error("a server that is no gateway stored a key")
+		}
+		root.must("PUT", "/api/v1/gateways/one", nil, nil)
+		do := func(q garden.CertRequest) garden.CertResponse {
+			t.Helper()
+			a, err := s.certs(ctx, 1, "h", q)
+			if err != nil {
+				t.Error(err)
+			}
+			return a
+		}
+		do(q)
+		if a := do(garden.CertRequest{Op: garden.CertLoad, Key: q.Key}); !a.Found || string(a.Value) != "key" {
+			t.Errorf("load: %+v", a)
+		}
+		if a := do(garden.CertRequest{Op: garden.CertList, Key: "certificates"}); len(a.Keys) != 1 {
+			t.Errorf("list: %+v", a)
+		}
+		do(garden.CertRequest{Op: garden.CertDelete, Key: "certificates/a"})
+		if a := do(garden.CertRequest{Op: garden.CertLoad, Key: q.Key}); a.Found {
+			t.Error("deleted, but still there")
+		}
+		lock := func(op, holder string) bool {
+			return do(garden.CertRequest{Op: op, Key: "x", Holder: holder}).Found
+		}
+		if !lock(garden.CertLock, "a") || lock(garden.CertLock, "b") || !lock(garden.CertLock, "a") {
+			t.Error("the lock does not exclude")
+		}
+		lock(garden.CertUnlock, "b")
+		if lock(garden.CertLock, "b") {
+			t.Error("b released the lock of a")
+		}
+		lock(garden.CertUnlock, "a")
+		if !lock(garden.CertLock, "b") {
+			t.Error("the lock is not free")
+		}
+		if _, err := s.certs(ctx, 1, "other", q); err == nil {
+			t.Error("another certificate was accepted")
 		}
 	})
 }

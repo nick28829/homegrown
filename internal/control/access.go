@@ -190,6 +190,12 @@ func newSession(user string) (garden.Session, clientv3.Op) {
 	return v, put(keySessions+garden.HashSecret(v.Secret), grant{user, v.Expires})
 }
 
+// unchanged is true while the stored text is the same.
+func unchanged(key, v string) clientv3.Cmp {
+	raw, _ := json.Marshal(v) // cannot fail
+	return clientv3.Compare(clientv3.Value(key), "=", string(raw))
+}
+
 // sessionsOf lists the keys of a user's sessions.
 func (s *Server) sessionsOf(ctx context.Context, user string) ([]string, error) {
 	r, err := s.db.Get(ctx, keySessions, clientv3.WithPrefix())
@@ -273,7 +279,11 @@ func (s *Server) access(ctx context.Context, secret string) (garden.Access, erro
 }
 
 func (s *Server) publicAddresses(st garden.Status) []string {
-	return s.addresses(st)
+	all := s.addresses(st)
+	if d := st.Settings.Domain; d != "" {
+		all = append([]string{d + ":443"}, all...)
+	}
+	return all
 }
 
 func (s *Server) me(ctx context.Context, by actor) (garden.Me, error) {

@@ -75,6 +75,17 @@ func (s *Server) Nodes() http.Handler {
 		}
 		return s.report(r.Context(), id, hash, p)
 	}))
+	m.HandleFunc("POST /v1/certs", handle(func(r *http.Request) (any, error) {
+		id, hash, err := caller(r)
+		if err != nil {
+			return nil, err
+		}
+		var q garden.CertRequest
+		if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
+			return nil, failure{400, "damaged request"}
+		}
+		return s.certs(r.Context(), id, hash, q)
+	}))
 	m.HandleFunc("GET /v1/status", handle(func(r *http.Request) (any, error) {
 		id, hash, err := caller(r)
 		if err != nil {

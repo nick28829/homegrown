@@ -71,6 +71,19 @@ func (s *Server) routes() []route {
 			}
 			return nil, s.setWindow(r.Context(), by, w)
 		}},
+		{"PUT /api/v1/domain", operator, func(r *http.Request, by actor) (any, error) {
+			var d string
+			if err := body(r, &d); err != nil {
+				return nil, err
+			}
+			return nil, s.setDomain(r.Context(), by, d)
+		}},
+		{"PUT /api/v1/gateways/{name}", operator, func(r *http.Request, by actor) (any, error) {
+			return nil, s.setGateway(r.Context(), by, r.PathValue("name"), true)
+		}},
+		{"DELETE /api/v1/gateways/{name}", operator, func(r *http.Request, by actor) (any, error) {
+			return nil, s.setGateway(r.Context(), by, r.PathValue("name"), false)
+		}},
 		{"GET /api/v1/users", operator, func(r *http.Request, _ actor) (any, error) { return s.users(r.Context()) }},
 		{"POST /api/v1/users/{name}", operator, func(r *http.Request, by actor) (any, error) {
 			var q garden.User

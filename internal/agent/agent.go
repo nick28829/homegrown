@@ -17,6 +17,7 @@ import (
 
 	"homegrown.tech/internal/control"
 	"homegrown.tech/internal/garden"
+	"homegrown.tech/internal/gateway"
 	"homegrown.tech/internal/network"
 	"homegrown.tech/internal/pki"
 	"homegrown.tech/internal/system"
@@ -34,6 +35,7 @@ const (
 	fileBootstrap = "bootstrap.json"
 	dirEtcd       = "etcd"
 	dirContainers = "containers"
+	dirCerts      = "certificates"
 )
 
 const reportEvery = 3 * time.Second
@@ -59,6 +61,7 @@ type Host struct {
 	Reboot         func() error
 	Runtime        workload.Runtime
 	Images         control.Images
+	Authority      gateway.Authority
 }
 
 type Agent struct {
@@ -68,6 +71,7 @@ type Agent struct {
 	net  *network.Manager
 	http *client
 	work *workload.Manager
+	gate *gateway.Manager
 
 	mu       sync.Mutex
 	view     garden.View // last answer of the control plane, also on disk
@@ -113,6 +117,19 @@ func Run(ctx context.Context, cfg Config) error {
 	a.work = workload.New(cfg.Host.Runtime, a.id.ID, a.file(dirContainers), workload.Delays{})
 	a.work.Set(a.view.Settings.Range, a.view.Replicas, a.view.Endpoints)
 	go a.work.Run(ctx)
+	a.gate = gateway.New(gateway.Config{
+		ID: a.id.ID, Dir: a.file(dirCerts), Garden: pki.Fingerprint(a.tls.Root), Authority: cfg.Host.Authority,
+		API: a.endpoints, TLS: a.tls.Stranger(),
+		Certs: func(ctx context.Context, q garden.CertRequest) (r garden.CertResponse, err error) {
+			err = a.http.call(ctx, a.endpoints(), "POST", "/v1/certs", q, &r)
+			return r, err
+		},
+	})
+	a.gate.Set(a.view, false)
+	gateDone := make(chan struct{})
+	go func() { a.gate.Run(ctx); close(gateDone) }()
+	defer func() { <-gateDone }() // requests in progress
+	go a.dns(ctx, network.Address(a.view.Settings.Range, a.id.ID))
 	for {
 		a.runControl(ctx)
 		a.report(ctx)
@@ -269,6 +286,7 @@ func (a *Agent) report(ctx context.Context) {
 		Arch: runtime.GOARCH, MemoryMB: system.MemoryMB(),
 	}
 	r.Replicas, r.Runtime = a.work.Report()
+	r.Gateway = a.gate.Report()
 	var v garden.View
 	err := a.http.call(ctx, a.endpoints(), "POST", "/v1/report", r, &v)
 	if err != nil {
@@ -282,6 +300,7 @@ func (a *Agent) report(ctx context.Context) {
 			r := a.view.Settings.Range
 			a.mu.Unlock()
 			a.work.Set(r, nil, nil) // others run its containers
+			a.gate.Set(garden.View{}, true)
 			return
 		}
 		if ctx.Err() == nil {
@@ -312,6 +331,7 @@ func (a *Agent) apply(v garden.View) {
 	}
 	a.view, a.current = v, true
 	a.work.Set(v.Settings.Range, v.Replicas, v.Endpoints)
+	a.gate.Set(v, true)
 	self, _ := v.Node(a.id.ID)
 	if err := a.net.SetPeers(self.Public, v.Peers()); err != nil {
 		log.Printf("network: %v", err)

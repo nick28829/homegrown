@@ -100,6 +100,7 @@ func (s *Server) status(ctx context.Context) (garden.Status, error) {
 		clientv3.OpGet(keyReports, clientv3.WithPrefix()),
 		clientv3.OpGet(keyAlive, clientv3.WithPrefix()),
 		clientv3.OpGet(keyReboot),
+		clientv3.OpGet(keyGateways, clientv3.WithPrefix()),
 	).Commit()
 	if err != nil {
 		return st, err
@@ -129,6 +130,10 @@ func (s *Server) status(ctx context.Context) (garden.Status, error) {
 			return st, err
 		}
 	}
+	gateways := map[string]bool{}
+	for _, kv := range kvs(5) {
+		gateways[string(kv.Key)] = true
+	}
 	members, ids, err := s.members(ctx)
 	if err != nil {
 		return st, err
@@ -146,6 +151,7 @@ func (s *Server) status(ctx context.Context) (garden.Status, error) {
 		}
 		n.Report = reports[n.ID]
 		n.Alive = alive[strings.TrimPrefix(nodeKey(n.ID), keyNodes)]
+		n.Gateway = gateways[gatewayKey(n.ID)]
 		for _, m := range members {
 			if m.ID == n.ID {
 				n.Learner, n.Voter = m.Learner, !m.Learner
@@ -197,6 +203,7 @@ func (s *Server) report(ctx context.Context, id int, certHash string, p garden.R
 		return v, err
 	}
 	containers(&v, st, a, id)
+	routes(&v, st, a, id)
 	v.Reboot = st.Reboot != nil && st.Reboot.Ready && st.Reboot.Node == id && st.Reboot.BootID == p.BootID
 	return v, nil
 }
@@ -355,24 +362,29 @@ func (s *Server) removeNode(ctx context.Context, by actor, name string) error {
 	// it learns that it was removed.
 	key := strings.TrimPrefix(nodeKey(n.ID), keyNodes)
 	_, err = s.change(ctx, garden.Change{By: by.name, Action: "remove server", Target: name}, nil,
-		clientv3.OpDelete(nodeKey(n.ID)), clientv3.OpDelete(keyReports+key), clientv3.OpDelete(keyAlive+key))
+		clientv3.OpDelete(nodeKey(n.ID)), clientv3.OpDelete(keyReports+key), clientv3.OpDelete(keyAlive+key),
+		clientv3.OpDelete(gatewayKey(n.ID)))
 	return err
 }
 
 func (s *Server) setWindow(ctx context.Context, by actor, w garden.Window) error {
 	return s.setSettings(ctx, garden.Change{By: by.name, Action: "set the time for restarts", Target: w.String()},
-		func(v *garden.Settings) { v.Window = w })
+		func(v *garden.Settings) ([]clientv3.Cmp, []clientv3.Op) { v.Window = w; return nil, nil })
 }
 
-func (s *Server) setSettings(ctx context.Context, c garden.Change, edit func(*garden.Settings)) error {
+// setSettings changes the settings and whatever must change with them.
+func (s *Server) setSettings(ctx context.Context, c garden.Change, edit func(*garden.Settings) ([]clientv3.Cmp, []clientv3.Op)) error {
 	var v garden.Settings
 	rev, err := s.getRev(ctx, keySettings, &v)
 	if err != nil {
 		return err
 	}
-	edit(&v)
-	ok, err := s.change(ctx, c, []clientv3.Cmp{at(keySettings, rev)}, put(keySettings, v))
+	cmps, ops := edit(&v)
+	ok, err := s.change(ctx, c, append(cmps, at(keySettings, rev)), append(ops, put(keySettings, v))...)
 	if err == nil && !ok {
+		if len(cmps) > 0 {
+			return taken(c.Target)
+		}
 		return failure{409, "someone else changed the settings at the same time, try again"}
 	}
 	return err

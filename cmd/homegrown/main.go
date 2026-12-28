@@ -45,6 +45,9 @@ The garden:
   homegrown status          show all servers and how they are doing
   homegrown token           create a token for another server
   homegrown remove NAME     remove a server from the garden
+  homegrown gateway         add or remove servers that accept traffic from the
+                            internet
+  homegrown domain DOMAIN   where people reach the garden itself
   homegrown window TIME     when servers may restart for updates, in UTC,
                             for example 02:00-05:00, always or never
 
@@ -82,7 +85,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		"remove": c.remove, "window": c.window, "reset": c.reset, "agent": c.agent,
 		"deploy": c.deploy, "apps": c.apps, "logs": c.logs, "delete": c.undeploy,
 		"login": c.signIn, "logout": c.signOut, "whoami": c.whoami, "user": c.user, "project": c.project,
-		"machine": c.machine, "audit": c.audit,
+		"machine": c.machine, "audit": c.audit, "gateway": c.gateway, "domain": c.domain,
 		"cleanup":   c.cleanup, // for the package
 		"version":   func(context.Context, []string) error { return c.print("homegrown %s\n", version) },
 		"--version": func(context.Context, []string) error { return c.print("homegrown %s\n", version) },

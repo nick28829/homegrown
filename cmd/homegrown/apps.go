@@ -26,6 +26,16 @@ func (v variables) Set(s string) error {
 	return nil
 }
 
+// names collects repeated --domain options.
+type names []string
+
+func (n *names) String() string { return "" }
+
+func (n *names) Set(s string) error {
+	*n = append(*n, strings.ToLower(s))
+	return nil
+}
+
 func appPath(project, name string) string {
 	return path("projects", project, "apps", name)
 }
@@ -49,6 +59,7 @@ func (c *cli) deploy(ctx context.Context, args []string) error {
 	f.IntVar(&a.Spec.MemoryMB, "memory", 256, "memory for each container in MB")
 	f.IntVar(&a.Spec.CPU, "cpu", 0, "limit for each container in thousandths of a core, 0 for none")
 	f.Var(variables(a.Spec.Env), "env", "variable as NAME=VALUE, can be repeated")
+	f.Var((*names)(&a.Domains), "domain", "where the internet reaches the app, for example shop.example.com, can be repeated")
 	rest, err := c.flags(f, args, 1, "deploy NAME --image IMAGE [options] [-- COMMAND]")
 	if err != nil {
 		return err
@@ -91,6 +102,12 @@ func appsText(all []garden.AppStatus) string {
 	for _, a := range all {
 		if a.State.Message != "" {
 			_, _ = fmt.Fprintf(&notes, "%s: %s\n", a.Name, a.State.Message)
+		}
+		for _, d := range a.Routes {
+			if d.Ready {
+				d.Message = "works"
+			}
+			_, _ = fmt.Fprintf(&notes, "https://%s (%s): %s\n", d.Name, a.Name, d.Message)
 		}
 		if len(a.Replicas) == 0 {
 			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t-\t-\t-\t%s\n", a.Project, a.Name, a.Spec.Image, "no containers")
