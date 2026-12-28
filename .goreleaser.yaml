@@ -1,9 +1,19 @@
 version: 2
 project_name: homegrown
 builds:
-  - main: ./cmd/homegrown
+  - id: homegrown
+    main: ./cmd/homegrown
     env: [CGO_ENABLED=0]
     goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags: ["-s -w -X main.version={{ .Version }}"]
+    mod_timestamp: "{{ .CommitTimestamp }}"
+  # Only for commands that use a garden from anywhere.
+  - id: mac
+    main: ./cmd/homegrown
+    env: [CGO_ENABLED=0]
+    goos: [darwin]
     goarch: [amd64, arm64]
     flags: [-trimpath]
     ldflags: ["-s -w -X main.version={{ .Version }}"]
@@ -11,7 +21,8 @@ builds:
 archives:
   - files: [LICENSE, NOTICE, README.md]
 nfpms:
-  - formats: [deb]
+  - ids: [homegrown]
+    formats: [deb]
     maintainer: The Homegrown Authors
     description: Self-hosted private cloud on your own servers
     homepage: https://homegrown.tech
