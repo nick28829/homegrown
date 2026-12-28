@@ -143,7 +143,7 @@ func (c *cli) start(ctx context.Context) error {
 		var st garden.Status
 		last = agent.Call(ctx, c.socket, "GET", "/v1/local", nil, &local)
 		if last == nil {
-			last = agent.Call(ctx, c.socket, "GET", "/v1/status", nil, &st)
+			last = agent.Call(ctx, c.socket, "GET", "/api/v1/status", nil, &st)
 		}
 		for _, n := range st.Nodes {
 			if last == nil && n.ID == local.ID && n.Alive {

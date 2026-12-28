@@ -3,7 +3,6 @@ package control
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"slices"
@@ -133,12 +132,24 @@ func containers(v *garden.View, st garden.Status, a apps, id int) {
 			v.Replicas = append(v.Replicas, r)
 		}
 		v.Endpoints = append(v.Endpoints, garden.Endpoint{
-			Project: r.Project, App: r.App, Address: r.Address(st.Settings.Range), Ready: ready[r.ID],
+			Project: r.Project, App: r.App, Address: r.Address(st.Settings.Range), Port: r.Spec.Port, Ready: ready[r.ID],
 		})
 	}
 }
 
-func (s *Server) appStatus(ctx context.Context) ([]garden.AppStatus, error) {
+// hidden replaces values that may be secret for those who must not see them.
+const hidden = "(hidden)"
+
+func withoutSecrets(s garden.Spec) garden.Spec {
+	env := map[string]string{}
+	for k := range s.Env {
+		env[k] = hidden
+	}
+	s.Env = env
+	return s
+}
+
+func (s *Server) appStatus(ctx context.Context, by actor) ([]garden.AppStatus, error) {
 	st, err := s.status(ctx)
 	if err != nil {
 		return nil, err
@@ -161,7 +172,17 @@ func (s *Server) appStatus(ctx context.Context) ([]garden.AppStatus, error) {
 	}
 	all := []garden.AppStatus{}
 	for _, app := range a.Apps {
+		if !by.may(app.Project, garden.Viewer) {
+			continue
+		}
 		v := garden.AppStatus{App: app, State: a.States[app.Key()]}
+		if !by.may(app.Project, garden.Developer) {
+			v.Spec = withoutSecrets(v.Spec)
+			if v.State.Working != nil {
+				w := withoutSecrets(*v.State.Working)
+				v.State.Working = &w
+			}
+		}
 		for _, r := range a.Replicas {
 			if r.AppKey() != app.Key() {
 				continue
@@ -181,9 +202,14 @@ func (s *Server) appStatus(ctx context.Context) ([]garden.AppStatus, error) {
 }
 
 // deploy creates or changes an app.
-func (s *Server) deploy(ctx context.Context, app garden.App) error {
+func (s *Server) deploy(ctx context.Context, by actor, app garden.App) error {
 	if err := app.Check(); err != nil {
 		return failure{400, err.Error()}
+	}
+	if err := s.get(ctx, keyProjects+app.Project, &garden.Project{}); isNotFound(err) {
+		return noProject(app.Project)
+	} else if err != nil {
+		return err
 	}
 	var err error
 	app.Spec.Pinned, app.Spec.Archs, err = s.cfg.Images.Find(ctx, app.Spec.Image)
@@ -192,35 +218,59 @@ func (s *Server) deploy(ctx context.Context, app garden.App) error {
 	}
 	slices.Sort(app.Spec.Archs)
 	app.Changed = time.Now().UTC()
-	ops := []clientv3.Op{put(keyApps+app.Key(), app)}
-	// Deploying a version again that did not work gives it another chance.
-	var state garden.AppState
-	err = s.get(ctx, keyStates+app.Key(), &state)
-	if err != nil && !errors.Is(err, errNotFound) {
-		return err
+	key := keyApps + app.Key()
+	for range 5 {
+		var old garden.App
+		rev, err := s.getRev(ctx, key, &old) // 0 if there is none
+		if err != nil && !isNotFound(err) {
+			return err
+		}
+		ops := []clientv3.Op{put(key, app)}
+		// Deploying a version again that did not work gives it another chance.
+		var state garden.AppState
+		if err := s.get(ctx, keyStates+app.Key(), &state); err != nil && !isNotFound(err) {
+			return err
+		}
+		if state.Failed != "" {
+			state.Failed, state.Message = "", ""
+			ops = append(ops, put(keyStates+app.Key(), state), clientv3.OpPut(keyPlan, ""))
+		}
+		ok, err := s.change(ctx, garden.Change{By: by.name, Action: "deploy app", Project: app.Project, Target: app.Name},
+			[]clientv3.Cmp{at(key, rev), present(keyProjects + app.Project)}, ops...)
+		if err != nil || ok {
+			return err
+		}
 	}
-	if state.Failed != "" {
-		state.Failed, state.Message = "", ""
-		ops = append(ops, put(keyStates+app.Key(), state), clientv3.OpPut(keyPlan, ""))
-	}
-	_, err = s.db.Txn(ctx).Then(ops...).Commit()
-	return err
+	return failure{409, "the app is being changed by someone else, try again"}
 }
 
-func (s *Server) deleteApp(ctx context.Context, project, name string) error {
-	r, err := s.db.Delete(ctx, keyApps+project+"/"+name)
-	if err == nil && r.Deleted == 0 {
-		return failure{404, fmt.Sprintf("there is no app named %s in the project %s", name, project)}
+func (s *Server) deleteApp(ctx context.Context, by actor, project, name string) error {
+	key := keyApps + project + "/" + name
+	for range 5 {
+		var old garden.App
+		rev, err := s.getRev(ctx, key, &old)
+		if isNotFound(err) {
+			return failure{404, fmt.Sprintf("there is no app named %s in the project %s", name, project)}
+		}
+		if err != nil {
+			return err
+		}
+		ok, err := s.change(ctx, garden.Change{By: by.name, Action: "delete app", Project: project, Target: name}, []clientv3.Cmp{at(key, rev)}, clientv3.OpDelete(key))
+		if err != nil || ok {
+			return err
+		}
 	}
-	return err
+	return failure{409, "the app is being changed by someone else, try again"}
 }
 
-// Replica finds a container and the server it runs on.
-func (s *Server) Replica(ctx context.Context, id string) (garden.Replica, error) {
+func noContainer(id string) error { return failure{404, "there is no container " + id} }
+
+// replica finds a container and the server it runs on.
+func (s *Server) replica(ctx context.Context, id string) (garden.Replica, error) {
 	var r garden.Replica
 	err := s.get(ctx, keyReplicas+id, &r)
-	if errors.Is(err, errNotFound) {
-		return r, failure{404, "there is no container " + id}
+	if isNotFound(err) {
+		return r, noContainer(id)
 	}
 	return r, err
 }

@@ -21,20 +21,33 @@ var version = "dev"
 
 const usage = `Homegrown turns your own servers into a private cloud.
 
+On a server:
   homegrown init            create a new garden on this server
-  homegrown token           create a token for another server
   homegrown join TOKEN      join the garden of the token
-  homegrown status          show all servers and how they are doing
-  homegrown remove NAME     remove a server from the garden
-  homegrown window TIME     when servers may restart for updates, in UTC,
-                            for example 02:00-05:00, always or never
+  homegrown reset           remove the garden from this server
 
+Apps:
   homegrown deploy NAME     run an app, or change it
   homegrown apps            show all apps and their containers
   homegrown logs CONTAINER  show the last output of a container
   homegrown delete NAME     delete an app
 
-  homegrown reset           remove the garden from this server
+People and projects:
+  homegrown login DOMAIN    sign in from anywhere, also with an invitation
+  homegrown logout          sign out
+  homegrown whoami          show who you are and what you may do
+  homegrown project         add, remove, list, grant or revoke
+  homegrown machine         add, remove or list tokens for CI and other programs
+  homegrown user            add, invite, remove or list
+  homegrown audit           show who changed what
+
+The garden:
+  homegrown status          show all servers and how they are doing
+  homegrown token           create a token for another server
+  homegrown remove NAME     remove a server from the garden
+  homegrown window TIME     when servers may restart for updates, in UTC,
+                            for example 02:00-05:00, always or never
+
   homegrown version         show the version
 
 Use "homegrown COMMAND -h" for the options of a command.
@@ -52,6 +65,7 @@ type cli struct {
 	stderr io.Writer
 	dir    string
 	socket string
+	login  string // file with the session of whoever signed in
 }
 
 var errUsage = errors.New("")
@@ -61,11 +75,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		stdout: stdout, stderr: stderr,
 		dir:    env("HOMEGROWN_DIR", "/var/lib/homegrown"),
 		socket: env("HOMEGROWN_SOCKET", "/run/homegrown/admin.sock"),
+		login:  env("HOMEGROWN_LOGIN", loginFile()),
 	}
 	commands := map[string]func(context.Context, []string) error{
 		"init": c.init, "token": c.token, "join": c.join, "status": c.status,
 		"remove": c.remove, "window": c.window, "reset": c.reset, "agent": c.agent,
 		"deploy": c.deploy, "apps": c.apps, "logs": c.logs, "delete": c.undeploy,
+		"login": c.signIn, "logout": c.signOut, "whoami": c.whoami, "user": c.user, "project": c.project,
+		"machine": c.machine, "audit": c.audit,
 		"cleanup":   c.cleanup, // for the package
 		"version":   func(context.Context, []string) error { return c.print("homegrown %s\n", version) },
 		"--version": func(context.Context, []string) error { return c.print("homegrown %s\n", version) },

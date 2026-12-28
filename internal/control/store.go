@@ -45,14 +45,27 @@ func (f failure) Error() string { return f.text }
 var errNotFound = errors.New("not found")
 
 func (s *Server) get(ctx context.Context, key string, v any) error {
+	_, err := s.getRev(ctx, key, v)
+	return err
+}
+
+func isNotFound(err error) bool { return errors.Is(err, errNotFound) }
+
+// getRev also returns the revision, for a condition that nobody else has
+// changed the value.
+func (s *Server) getRev(ctx context.Context, key string, v any) (int64, error) {
 	r, err := s.db.Get(ctx, key)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if len(r.Kvs) == 0 {
-		return fmt.Errorf("%s: %w", key, errNotFound)
+		return 0, fmt.Errorf("%s: %w", key, errNotFound)
 	}
-	return json.Unmarshal(r.Kvs[0].Value, v)
+	return r.Kvs[0].ModRevision, json.Unmarshal(r.Kvs[0].Value, v)
+}
+
+func at(key string, revision int64) clientv3.Cmp {
+	return clientv3.Compare(clientv3.ModRevision(key), "=", revision)
 }
 
 func (s *Server) create(ctx context.Context, values map[string]any) error {
@@ -188,7 +201,7 @@ func (s *Server) report(ctx context.Context, id int, certHash string, p garden.R
 	return v, nil
 }
 
-func (s *Server) newToken(ctx context.Context) (garden.Token, error) {
+func (s *Server) newToken(ctx context.Context, by actor) (garden.Token, error) {
 	st, err := s.status(ctx)
 	if err != nil {
 		return garden.Token{}, err
@@ -205,7 +218,9 @@ func (s *Server) newToken(ctx context.Context) (garden.Token, error) {
 	if err != nil {
 		return t, err
 	}
-	_, err = s.db.Put(ctx, keyTokens+garden.HashSecret(t.Secret), "true", clientv3.WithLease(lease.ID))
+	// The lease alone is not enough, see grant.
+	_, err = s.change(ctx, garden.Change{By: by.name, Action: "create join token"}, nil,
+		put(keyTokens+garden.HashSecret(t.Secret), grant{Expires: time.Now().UTC().Add(tokenSeconds * time.Second)}, clientv3.WithLease(lease.ID)))
 	return t, err
 }
 
@@ -231,7 +246,13 @@ func (s *Server) join(ctx context.Context, q garden.JoinRequest) (garden.JoinRes
 				node, old = n.Node, true // the answer to the first attempt got lost
 			}
 		}
-		if len(r.Kvs) == 0 && !old {
+		var g grant
+		if len(r.Kvs) > 0 {
+			if err := json.Unmarshal(r.Kvs[0].Value, &g); err != nil {
+				return resp, err
+			}
+		}
+		if !old && !time.Now().Before(g.Expires) {
 			return resp, refused
 		}
 		if !old {
@@ -261,11 +282,11 @@ func (s *Server) join(ctx context.Context, q garden.JoinRequest) (garden.JoinRes
 		if old {
 			cond = []clientv3.Cmp{present(nodeKey(node.ID))}
 		}
-		t, err := s.db.Txn(ctx).If(cond...).Then(clientv3.OpDelete(tokenKey), put(nodeKey(node.ID), node)).Commit()
+		ok, err := s.change(ctx, garden.Change{By: "join token", Action: "add server", Target: q.Name}, cond, clientv3.OpDelete(tokenKey), put(nodeKey(node.ID), node))
 		if err != nil {
 			return resp, err
 		}
-		if !t.Succeeded {
+		if !ok {
 			continue // someone else took the number or the token
 		}
 		st2, err := s.status(ctx)
@@ -313,7 +334,7 @@ func freeID(st garden.Status) int {
 }
 
 // removeNode takes a server out of the garden.
-func (s *Server) removeNode(ctx context.Context, name string) error {
+func (s *Server) removeNode(ctx context.Context, by actor, name string) error {
 	st, err := s.status(ctx)
 	if err != nil {
 		return err
@@ -333,28 +354,25 @@ func (s *Server) removeNode(ctx context.Context, name string) error {
 	// the server's vote away. If the server is the leader, it hands over when
 	// it learns that it was removed.
 	key := strings.TrimPrefix(nodeKey(n.ID), keyNodes)
-	_, err = s.db.Txn(ctx).Then(
-		clientv3.OpDelete(nodeKey(n.ID)), clientv3.OpDelete(keyReports+key), clientv3.OpDelete(keyAlive+key),
-	).Commit()
+	_, err = s.change(ctx, garden.Change{By: by.name, Action: "remove server", Target: name}, nil,
+		clientv3.OpDelete(nodeKey(n.ID)), clientv3.OpDelete(keyReports+key), clientv3.OpDelete(keyAlive+key))
 	return err
 }
 
-func (s *Server) setWindow(ctx context.Context, w garden.Window) error {
-	r, err := s.db.Get(ctx, keySettings)
+func (s *Server) setWindow(ctx context.Context, by actor, w garden.Window) error {
+	return s.setSettings(ctx, garden.Change{By: by.name, Action: "set the time for restarts", Target: w.String()},
+		func(v *garden.Settings) { v.Window = w })
+}
+
+func (s *Server) setSettings(ctx context.Context, c garden.Change, edit func(*garden.Settings)) error {
+	var v garden.Settings
+	rev, err := s.getRev(ctx, keySettings, &v)
 	if err != nil {
 		return err
 	}
-	var v garden.Settings
-	if len(r.Kvs) == 0 {
-		return errNotFound
-	}
-	if err := json.Unmarshal(r.Kvs[0].Value, &v); err != nil {
-		return err
-	}
-	v.Window = w
-	t, err := s.db.Txn(ctx).If(clientv3.Compare(clientv3.ModRevision(keySettings), "=", r.Kvs[0].ModRevision)).
-		Then(put(keySettings, v)).Commit()
-	if err == nil && !t.Succeeded {
+	edit(&v)
+	ok, err := s.change(ctx, c, []clientv3.Cmp{at(keySettings, rev)}, put(keySettings, v))
+	if err == nil && !ok {
 		return failure{409, "someone else changed the settings at the same time, try again"}
 	}
 	return err

@@ -37,6 +37,9 @@ type Config struct {
 	// Addresses returns where a new server may reach this one.
 	Addresses func() []netip.Addr
 	Images    Images
+	Name      string // of this server
+	// Logs reads the output of a container on any server.
+	Logs func(ctx context.Context, r garden.Replica) (string, error)
 }
 
 type Server struct {
@@ -44,6 +47,9 @@ type Server struct {
 	etcd *embed.Etcd
 	db   *clientv3.Client
 	stop context.CancelFunc
+
+	attempts attempts // to sign in
+	cleaned  time.Time
 }
 
 // Self describes this server as a member with a vote.
@@ -204,6 +210,12 @@ func (s *Server) reconcile(ctx context.Context) error {
 	if err := s.scheduleApps(ctx, st); err != nil {
 		return err
 	}
+	if now := time.Now(); now.Sub(s.cleaned) > cleanEvery {
+		if err := s.clean(ctx, now.UTC()); err != nil {
+			return err
+		}
+		s.cleaned = now
+	}
 	members, ids, err := s.members(ctx)
 	if err != nil {
 		return err
@@ -242,6 +254,9 @@ func (s *Server) reconcile(ctx context.Context) error {
 	return nil
 }
 
+// firstProject is what the commands use unless told otherwise.
+const firstProject = "default"
+
 // Bootstrap is the content of a new garden.
 type Bootstrap struct {
 	CACert, CAKey []byte
@@ -252,9 +267,10 @@ type Bootstrap struct {
 // Init fills a new garden. It does nothing if that has already happened.
 func (s *Server) Init(ctx context.Context, b Bootstrap) error {
 	return s.create(ctx, map[string]any{
-		keyCA:              storedCA{b.CACert, b.CAKey},
-		keySettings:        b.Settings,
-		nodeKey(b.Node.ID): b.Node,
+		keyCA:                      storedCA{b.CACert, b.CAKey},
+		keySettings:                b.Settings,
+		nodeKey(b.Node.ID):         b.Node,
+		keyProjects + firstProject: garden.Project{Name: firstProject, Created: b.Node.Joined},
 	})
 }
 

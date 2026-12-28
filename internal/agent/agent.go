@@ -113,7 +113,6 @@ func Run(ctx context.Context, cfg Config) error {
 	a.work = workload.New(cfg.Host.Runtime, a.id.ID, a.file(dirContainers), workload.Delays{})
 	a.work.Set(a.view.Settings.Range, a.view.Replicas, a.view.Endpoints)
 	go a.work.Run(ctx)
-	go a.dns(ctx, network.Address(a.view.Settings.Range, a.id.ID))
 	for {
 		a.runControl(ctx)
 		a.report(ctx)
@@ -187,7 +186,7 @@ func (a *Agent) runControl(ctx context.Context) {
 		return
 	}
 	cfg := control.Config{
-		ID: a.id.ID, Dir: a.file(dirEtcd), Range: a.view.Settings.Range, Images: a.cfg.Host.Images,
+		ID: a.id.ID, Name: a.id.Name, Logs: a.logs, Dir: a.file(dirEtcd), Range: a.view.Settings.Range, Images: a.cfg.Host.Images,
 		CertFile: a.file(fileCert), KeyFile: a.file(fileKey), RootFile: a.file(fileRoot),
 		Addresses: func() []netip.Addr { return system.Addresses(network.Device) },
 	}

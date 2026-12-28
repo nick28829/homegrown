@@ -20,7 +20,7 @@ func (c *cli) token(ctx context.Context, args []string) error {
 		return err
 	}
 	var t string
-	if err := agent.Call(ctx, c.socket, "POST", "/v1/tokens", nil, &t); err != nil {
+	if err := c.call(ctx, "POST", "/api/v1/tokens", nil, &t); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintln(c.stderr, "Run this on the new server. The token works once and for one hour.")
@@ -32,7 +32,7 @@ func (c *cli) remove(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := agent.Call(ctx, c.socket, "DELETE", "/v1/nodes/"+url.PathEscape(rest[0]), nil, nil); err != nil {
+	if err := c.call(ctx, "DELETE", "/api/v1/nodes/"+url.PathEscape(rest[0]), nil, nil); err != nil {
 		return err
 	}
 	return c.print("%s is no longer part of the garden. To clean it up, run there: homegrown reset\n", rest[0])
@@ -47,7 +47,7 @@ func (c *cli) window(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return agent.Call(ctx, c.socket, "PUT", "/v1/window", w, nil)
+	return c.call(ctx, "PUT", "/api/v1/window", w, nil)
 }
 
 func (c *cli) status(ctx context.Context, args []string) error {
@@ -56,12 +56,18 @@ func (c *cli) status(ctx context.Context, args []string) error {
 	if _, err := c.flags(f, args, 0, "status [options]"); err != nil {
 		return err
 	}
-	var local agent.Local
-	if err := agent.Call(ctx, c.socket, "GET", "/v1/local", nil, &local); err != nil {
+	remote, err := c.access()
+	if err != nil {
 		return err
 	}
+	var local agent.Local
+	if remote == nil {
+		if err := agent.Call(ctx, c.socket, "GET", "/v1/local", nil, &local); err != nil {
+			return err
+		}
+	}
 	var st garden.Status
-	err := agent.Call(ctx, c.socket, "GET", "/v1/status", nil, &st)
+	err = c.call(ctx, "GET", "/api/v1/status", nil, &st)
 	if *asJSON {
 		if err != nil {
 			return err
@@ -69,6 +75,9 @@ func (c *cli) status(ctx context.Context, args []string) error {
 		e := json.NewEncoder(c.stdout)
 		e.SetIndent("", "  ")
 		return e.Encode(st)
+	}
+	if err != nil && remote != nil {
+		return err
 	}
 	if err != nil {
 		// Show at least what this server sees by itself.
@@ -81,7 +90,10 @@ func (c *cli) status(ctx context.Context, args []string) error {
 }
 
 func connection(id int, local agent.Local) string {
-	if id == local.ID {
+	switch local.ID {
+	case 0:
+		return "-" // seen from outside
+	case id:
 		return "this server"
 	}
 	p := local.Paths[id]

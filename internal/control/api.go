@@ -54,43 +54,9 @@ func (s *Server) addresses(st garden.Status) []string {
 	return all
 }
 
-// Handler returns the API. admin is for the local administrator, who may do
-// everything. The other one is for servers and new servers.
-func (s *Server) Handler(admin bool) http.Handler {
+// Nodes returns the API for servers and new servers.
+func (s *Server) Nodes() http.Handler {
 	m := http.NewServeMux()
-	if admin {
-		m.HandleFunc("GET /v1/status", handle(func(r *http.Request) (any, error) { return s.status(r.Context()) }))
-		m.HandleFunc("POST /v1/tokens", handle(func(r *http.Request) (any, error) {
-			t, err := s.newToken(r.Context())
-			return t.String(), err
-		}))
-		m.HandleFunc("DELETE /v1/nodes/{name}", handle(func(r *http.Request) (any, error) {
-			return nil, s.removeNode(r.Context(), r.PathValue("name"))
-		}))
-		m.HandleFunc("PUT /v1/window", handle(func(r *http.Request) (any, error) {
-			var w garden.Window
-			if err := json.NewDecoder(r.Body).Decode(&w); err != nil {
-				return nil, failure{400, err.Error()}
-			}
-			return nil, s.setWindow(r.Context(), w)
-		}))
-		m.HandleFunc("GET /v1/apps", handle(func(r *http.Request) (any, error) { return s.appStatus(r.Context()) }))
-		m.HandleFunc("PUT /v1/projects/{project}/apps/{name}", handle(func(r *http.Request) (any, error) {
-			var a garden.App
-			if err := json.NewDecoder(r.Body).Decode(&a); err != nil {
-				return nil, failure{400, err.Error()}
-			}
-			a.Project, a.Name = r.PathValue("project"), r.PathValue("name")
-			return nil, s.deploy(r.Context(), a)
-		}))
-		m.HandleFunc("DELETE /v1/projects/{project}/apps/{name}", handle(func(r *http.Request) (any, error) {
-			return nil, s.deleteApp(r.Context(), r.PathValue("project"), r.PathValue("name"))
-		}))
-		m.HandleFunc("GET /v1/containers/{id}", handle(func(r *http.Request) (any, error) {
-			return s.Replica(r.Context(), r.PathValue("id"))
-		}))
-		return m
-	}
 	m.HandleFunc("POST /v1/join", handle(func(r *http.Request) (any, error) {
 		var q garden.JoinRequest
 		if err := json.NewDecoder(r.Body).Decode(&q); err != nil {

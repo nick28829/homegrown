@@ -129,9 +129,12 @@ func (a *Agent) passOn(c net.Conn) {
 	}
 }
 
-func (a *Agent) handler(admin bool) http.Handler {
+// handler answers other servers and people who signed in, or root on this
+// server.
+func (a *Agent) handler(root bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if admin && r.Method == "GET" && r.URL.Path == "/v1/local" {
+		people := strings.HasPrefix(r.URL.Path, "/api/")
+		if root && r.Method == "GET" && r.URL.Path == "/v1/local" {
 			a.mu.Lock()
 			l := Local{ID: a.id.ID, Name: a.id.Name, View: a.view}
 			a.mu.Unlock()
@@ -139,16 +142,31 @@ func (a *Agent) handler(admin bool) http.Handler {
 			control.WriteResult(w, l, nil)
 			return
 		}
-		if id, ok := strings.CutPrefix(r.URL.Path, "/v1/logs/"); ok && r.Method == "GET" {
-			text, err := a.logs(r, admin, id)
-			control.WriteResult(w, text, err)
+		if id, ok := strings.CutPrefix(r.URL.Path, "/v1/logs/"); ok && r.Method == "GET" && !root {
+			a.mu.Lock()
+			view := a.view
+			a.mu.Unlock()
+			var b []byte
+			err := control.FromControlPlane(r, view)
+			if err == nil {
+				b, err = a.work.Logs(id, maxLogs)
+				err = control.NotFound(err)
+			}
+			control.WriteResult(w, string(b), err)
 			return
 		}
 		if s := a.serving(); s != nil {
-			s.Handler(admin).ServeHTTP(w, r)
+			switch {
+			case people:
+				s.People(root).ServeHTTP(w, r)
+			case root:
+				http.NotFound(w, r)
+			default:
+				s.Nodes().ServeHTTP(w, r)
+			}
 			return
 		}
-		if admin && r.Method == "GET" && r.URL.Path == "/v1/status" {
+		if root && r.Method == "GET" && r.URL.Path == "/api/v1/status" {
 			var st garden.Status
 			err := a.http.call(r.Context(), a.endpoints(), "GET", "/v1/status", nil, &st)
 			if err != nil {
@@ -164,32 +182,17 @@ func (a *Agent) handler(admin bool) http.Handler {
 const maxLogs = 1 << 20
 
 // logs returns the output of a container, from the server it runs on.
-func (a *Agent) logs(r *http.Request, admin bool, id string) (string, error) {
-	a.mu.Lock()
-	view := a.view
-	a.mu.Unlock()
-	if !admin {
-		if err := control.FromControlPlane(r, view); err != nil {
-			return "", err
-		}
-		b, err := a.work.Logs(id, maxLogs)
-		return string(b), control.NotFound(err)
-	}
-	s := a.serving()
-	if s == nil {
-		return "", control.Unavailable(a.voters())
-	}
-	c, err := s.Replica(r.Context(), id)
-	if err != nil {
-		return "", err
-	}
+func (a *Agent) logs(ctx context.Context, c garden.Replica) (string, error) {
 	if c.Node == a.id.ID {
-		b, err := a.work.Logs(id, maxLogs)
+		b, err := a.work.Logs(c.ID, maxLogs)
 		return string(b), control.NotFound(err)
 	}
+	a.mu.Lock()
+	r := a.view.Settings.Range
+	a.mu.Unlock()
 	var text string
-	to := netip.AddrPortFrom(network.Address(view.Settings.Range, c.Node), garden.Port)
-	if err := a.http.call(r.Context(), []netip.AddrPort{to}, "GET", "/v1/logs/"+id, nil, &text); err != nil {
+	to := netip.AddrPortFrom(network.Address(r, c.Node), garden.Port)
+	if err := a.http.call(ctx, []netip.AddrPort{to}, "GET", "/v1/logs/"+c.ID, nil, &text); err != nil {
 		return "", control.Unreachable(err)
 	}
 	return text, nil

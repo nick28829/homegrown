@@ -6,11 +6,9 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"net/url"
 	"strings"
 	"text/tabwriter"
 
-	"homegrown.tech/internal/agent"
 	"homegrown.tech/internal/garden"
 )
 
@@ -29,7 +27,7 @@ func (v variables) Set(s string) error {
 }
 
 func appPath(project, name string) string {
-	return "/v1/projects/" + url.PathEscape(project) + "/apps/" + url.PathEscape(name)
+	return path("projects", project, "apps", name)
 }
 
 func (c *cli) deploy(ctx context.Context, args []string) error {
@@ -59,7 +57,7 @@ func (c *cli) deploy(ctx context.Context, args []string) error {
 	if err := a.Check(); err != nil {
 		return err
 	}
-	if err := agent.Call(ctx, c.socket, "PUT", appPath(a.Project, a.Name), a, nil); err != nil {
+	if err := c.call(ctx, "PUT", appPath(a.Project, a.Name), a, nil); err != nil {
 		return err
 	}
 	return c.print("%s is on its way. To see how it is doing, run: homegrown apps\n", a.Name)
@@ -72,7 +70,7 @@ func (c *cli) apps(ctx context.Context, args []string) error {
 		return err
 	}
 	var all []garden.AppStatus
-	if err := agent.Call(ctx, c.socket, "GET", "/v1/apps", nil, &all); err != nil {
+	if err := c.call(ctx, "GET", "/api/v1/apps", nil, &all); err != nil {
 		return err
 	}
 	if *asJSON {
@@ -125,7 +123,7 @@ func (c *cli) undeploy(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := agent.Call(ctx, c.socket, "DELETE", appPath(*project, rest[0]), nil, nil); err != nil {
+	if err := c.call(ctx, "DELETE", appPath(*project, rest[0]), nil, nil); err != nil {
 		return err
 	}
 	return c.print("%s is deleted. Its containers stop now.\n", rest[0])
@@ -137,7 +135,7 @@ func (c *cli) logs(ctx context.Context, args []string) error {
 		return err
 	}
 	var text string
-	if err := agent.Call(ctx, c.socket, "GET", "/v1/logs/"+url.PathEscape(rest[0]), nil, &text); err != nil {
+	if err := c.call(ctx, "GET", path("containers", rest[0], "logs"), nil, &text); err != nil {
 		return err
 	}
 	return c.print("%s", text)
