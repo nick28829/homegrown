@@ -1,7 +1,7 @@
 [Unit]
 Description=Homegrown private cloud
 Documentation=https://homegrown.tech
-After=network-online.target time-sync.target
+After=network-online.target time-sync.target containerd.service
 Wants=network-online.target
 ConditionPathExists=/var/lib/homegrown/identity.json
 StartLimitIntervalSec=0

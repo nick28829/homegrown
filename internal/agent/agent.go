@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sync"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"homegrown.tech/internal/network"
 	"homegrown.tech/internal/pki"
 	"homegrown.tech/internal/system"
+	"homegrown.tech/internal/workload"
 )
 
 // Files in the agent's directory.
@@ -31,6 +33,7 @@ const (
 	fileAddresses = "addresses.json"
 	fileBootstrap = "bootstrap.json"
 	dirEtcd       = "etcd"
+	dirContainers = "containers"
 )
 
 const reportEvery = 3 * time.Second
@@ -54,6 +57,8 @@ type Host struct {
 	BootID         func() string
 	RebootRequired func() bool
 	Reboot         func() error
+	Runtime        workload.Runtime
+	Images         control.Images
 }
 
 type Agent struct {
@@ -62,6 +67,7 @@ type Agent struct {
 	tls  *pki.Identity
 	net  *network.Manager
 	http *client
+	work *workload.Manager
 
 	mu       sync.Mutex
 	view     garden.View // last answer of the control plane, also on disk
@@ -104,6 +110,10 @@ func Run(ctx context.Context, cfg Config) error {
 		return err
 	}
 	defer closeAPI()
+	a.work = workload.New(cfg.Host.Runtime, a.id.ID, a.file(dirContainers), workload.Delays{})
+	a.work.Set(a.view.Settings.Range, a.view.Replicas, a.view.Endpoints)
+	go a.work.Run(ctx)
+	go a.dns(ctx, network.Address(a.view.Settings.Range, a.id.ID))
 	for {
 		a.runControl(ctx)
 		a.report(ctx)
@@ -117,6 +127,18 @@ func Run(ctx context.Context, cfg Config) error {
 			}
 			return nil
 		case <-time.After(reportEvery):
+		}
+	}
+}
+
+func (a *Agent) dns(ctx context.Context, address netip.Addr) {
+	for ctx.Err() == nil {
+		if err := a.work.ServeDNS(ctx, address); err != nil {
+			log.Printf("DNS: %v", err)
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(5 * time.Second):
 		}
 	}
 }
@@ -165,7 +187,7 @@ func (a *Agent) runControl(ctx context.Context) {
 		return
 	}
 	cfg := control.Config{
-		ID: a.id.ID, Dir: a.file(dirEtcd), Range: a.view.Settings.Range,
+		ID: a.id.ID, Dir: a.file(dirEtcd), Range: a.view.Settings.Range, Images: a.cfg.Host.Images,
 		CertFile: a.file(fileCert), KeyFile: a.file(fileKey), RootFile: a.file(fileRoot),
 		Addresses: func() []netip.Addr { return system.Addresses(network.Device) },
 	}
@@ -245,7 +267,9 @@ func (a *Agent) report(ctx context.Context) {
 		Version: a.cfg.Version, OS: system.OSRelease("PRETTY_NAME"), Kernel: system.Kernel(),
 		BootID: a.cfg.Host.BootID(), RebootRequired: a.cfg.Host.RebootRequired(),
 		SlowDisk: system.SlowDisk(a.cfg.Dir), ControlReady: ready, Paths: a.net.Status(),
+		Arch: runtime.GOARCH, MemoryMB: system.MemoryMB(),
 	}
+	r.Replicas, r.Runtime = a.work.Report()
 	var v garden.View
 	err := a.http.call(ctx, a.endpoints(), "POST", "/v1/report", r, &v)
 	if err != nil {
@@ -256,7 +280,9 @@ func (a *Agent) report(ctx context.Context) {
 				log.Print("this server was removed from the garden. Use homegrown reset to use it for something else")
 			}
 			a.removed, a.current = true, true
+			r := a.view.Settings.Range
 			a.mu.Unlock()
+			a.work.Set(r, nil, nil) // others run its containers
 			return
 		}
 		if ctx.Err() == nil {
@@ -286,6 +312,7 @@ func (a *Agent) apply(v garden.View) {
 		}
 	}
 	a.view, a.current = v, true
+	a.work.Set(v.Settings.Range, v.Replicas, v.Endpoints)
 	self, _ := v.Node(a.id.ID)
 	if err := a.net.SetPeers(self.Public, v.Peers()); err != nil {
 		log.Printf("network: %v", err)

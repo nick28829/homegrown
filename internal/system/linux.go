@@ -135,7 +135,7 @@ func CheckServer(tcp []int, udp []int) []Problem {
 	if _, ok := supported[id]; !ok {
 		add(false, "%s is not supported, only Debian 13, Ubuntu 24.04 and Ubuntu 26.04", OSRelease("PRETTY_NAME"))
 	}
-	if mb := memoryMB(); mb > 0 && mb < 900 {
+	if mb := MemoryMB(); mb > 0 && mb < 900 {
 		add(false, "the server has %d MB of memory, at least 1 GB is needed", mb)
 	}
 	for _, p := range tcp {
@@ -160,7 +160,8 @@ func CheckServer(tcp []int, udp []int) []Problem {
 	return all
 }
 
-func memoryMB() int {
+// MemoryMB returns how much memory the server has, or 0 if that is unknown.
+func MemoryMB() int {
 	for l := range strings.Lines(readFile("/proc/meminfo")) {
 		if f := strings.Fields(l); len(f) > 1 && f[0] == "MemTotal:" {
 			kb, _ := strconv.Atoi(f[1])

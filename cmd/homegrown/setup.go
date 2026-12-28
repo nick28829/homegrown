@@ -16,6 +16,7 @@ import (
 	"homegrown.tech/internal/garden"
 	"homegrown.tech/internal/network"
 	"homegrown.tech/internal/system"
+	"homegrown.tech/internal/workload"
 )
 
 type setupFlags struct {
@@ -179,9 +180,26 @@ func (c *cli) reset(ctx context.Context, args []string) error {
 	if out, err := exec.CommandContext(ctx, "systemctl", "disable", "--now", "homegrown").CombinedOutput(); err != nil {
 		return fmt.Errorf("stopping the service: %w: %s", err, out)
 	}
+	if err := c.cleanup(ctx, nil); err != nil {
+		return err
+	}
 	_ = exec.CommandContext(ctx, "ip", "link", "del", network.Device).Run() // may not exist
 	if err := agent.Reset(c.dir); err != nil {
 		return err
 	}
 	return c.print("This server is no longer part of a garden.\n")
+}
+
+// cleanup removes all containers from this server.
+func (c *cli) cleanup(ctx context.Context, _ []string) error {
+	h, err := host()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	if err := workload.RemoveAll(ctx, h.Runtime); err != nil {
+		return fmt.Errorf("removing containers: %w", err)
+	}
+	return nil
 }

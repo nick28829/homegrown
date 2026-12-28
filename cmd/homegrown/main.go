@@ -28,6 +28,12 @@ const usage = `Homegrown turns your own servers into a private cloud.
   homegrown remove NAME     remove a server from the garden
   homegrown window TIME     when servers may restart for updates, in UTC,
                             for example 02:00-05:00, always or never
+
+  homegrown deploy NAME     run an app, or change it
+  homegrown apps            show all apps and their containers
+  homegrown logs CONTAINER  show the last output of a container
+  homegrown delete NAME     delete an app
+
   homegrown reset           remove the garden from this server
   homegrown version         show the version
 
@@ -59,6 +65,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	commands := map[string]func(context.Context, []string) error{
 		"init": c.init, "token": c.token, "join": c.join, "status": c.status,
 		"remove": c.remove, "window": c.window, "reset": c.reset, "agent": c.agent,
+		"deploy": c.deploy, "apps": c.apps, "logs": c.logs, "delete": c.undeploy,
+		"cleanup":   c.cleanup, // for the package
 		"version":   func(context.Context, []string) error { return c.print("homegrown %s\n", version) },
 		"--version": func(context.Context, []string) error { return c.print("homegrown %s\n", version) },
 	}
@@ -126,5 +134,9 @@ func (c *cli) agent(ctx context.Context, args []string) error {
 		return err
 	}
 	log.SetFlags(0) // the journal adds the time
-	return agent.Run(ctx, agent.Config{Dir: c.dir, Socket: c.socket, Version: version, Host: host()})
+	h, err := host()
+	if err != nil {
+		return err
+	}
+	return agent.Run(ctx, agent.Config{Dir: c.dir, Socket: c.socket, Version: version, Host: h})
 }

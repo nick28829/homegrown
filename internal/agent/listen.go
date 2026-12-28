@@ -139,6 +139,11 @@ func (a *Agent) handler(admin bool) http.Handler {
 			control.WriteResult(w, l, nil)
 			return
 		}
+		if id, ok := strings.CutPrefix(r.URL.Path, "/v1/logs/"); ok && r.Method == "GET" {
+			text, err := a.logs(r, admin, id)
+			control.WriteResult(w, text, err)
+			return
+		}
 		if s := a.serving(); s != nil {
 			s.Handler(admin).ServeHTTP(w, r)
 			return
@@ -154,6 +159,40 @@ func (a *Agent) handler(admin bool) http.Handler {
 		}
 		control.WriteResult(w, nil, control.Unavailable(a.voters()))
 	})
+}
+
+const maxLogs = 1 << 20
+
+// logs returns the output of a container, from the server it runs on.
+func (a *Agent) logs(r *http.Request, admin bool, id string) (string, error) {
+	a.mu.Lock()
+	view := a.view
+	a.mu.Unlock()
+	if !admin {
+		if err := control.FromControlPlane(r, view); err != nil {
+			return "", err
+		}
+		b, err := a.work.Logs(id, maxLogs)
+		return string(b), control.NotFound(err)
+	}
+	s := a.serving()
+	if s == nil {
+		return "", control.Unavailable(a.voters())
+	}
+	c, err := s.Replica(r.Context(), id)
+	if err != nil {
+		return "", err
+	}
+	if c.Node == a.id.ID {
+		b, err := a.work.Logs(id, maxLogs)
+		return string(b), control.NotFound(err)
+	}
+	var text string
+	to := netip.AddrPortFrom(network.Address(view.Settings.Range, c.Node), garden.Port)
+	if err := a.http.call(r.Context(), []netip.AddrPort{to}, "GET", "/v1/logs/"+id, nil, &text); err != nil {
+		return "", control.Unreachable(err)
+	}
+	return text, nil
 }
 
 // voters names the servers that can change the garden.

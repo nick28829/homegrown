@@ -17,7 +17,7 @@ nfpms:
     homepage: https://homegrown.tech
     license: Apache-2.0
     section: admin
-    dependencies: [iproute2, unattended-upgrades]
+    dependencies: [apparmor, containerd, iproute2, nftables, unattended-upgrades]
     scripts:
       postinstall: packaging/postinst.sh
       preremove: packaging/prerm.sh
