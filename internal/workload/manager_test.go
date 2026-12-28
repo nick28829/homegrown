@@ -1,0 +1,176 @@
+package workload
+
+import (
+	"context"
+	"errors"
+	"net/netip"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"homegrown.tech/internal/garden"
+)
+
+var private = netip.MustParsePrefix("10.90.0.0/16")
+
+type testRuntime struct {
+	Fake
+	started atomic.Int32
+	sick    atomic.Bool
+}
+
+func (r *testRuntime) Fetch(context.Context, garden.Spec) error { return nil }
+
+func (r *testRuntime) Start(ctx context.Context, c Container) error {
+	r.started.Add(1)
+	return errors.Join(r.Fake.Start(ctx, c), os.WriteFile(c.Log, []byte("hello\n"), 0o600))
+}
+
+func (r *testRuntime) Check(context.Context, Container) error {
+	if r.sick.Load() {
+		return errors.New("nothing answers")
+	}
+	return nil
+}
+
+func newTest(t *testing.T) (*Manager, *testRuntime, func()) {
+	r := &testRuntime{Fake: Fake{Dir: t.TempDir(), BootID: func() string { return "1" }}}
+	return startTest(t, r, t.TempDir())
+}
+
+func startTest(t *testing.T, r *testRuntime, dir string) (*Manager, *testRuntime, func()) {
+	m := New(r, 1, dir, Delays{Unit: 5 * time.Millisecond})
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { m.Run(ctx); close(done) }()
+	return m, r, func() { cancel(); <-done }
+}
+
+func replica(id string, slot int) garden.Replica {
+	return garden.Replica{ID: id, Project: "p", App: "web", Node: 1, Slot: slot, Spec: garden.Spec{Port: 80}}
+}
+
+func until(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for range 1000 {
+		if ok() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("not reached: %s", what)
+}
+
+func ready(m *Manager, count int) func() bool {
+	return func() bool {
+		all, _ := m.Report()
+		n := 0
+		for _, r := range all {
+			if r.Ready {
+				n++
+			}
+		}
+		return n == count && len(all) == count
+	}
+}
+
+func TestLifeOfContainers(t *testing.T) {
+	m, r, stop := newTest(t)
+	m.Set(private, []garden.Replica{replica("a", 10), replica("b", 11)}, nil)
+	until(t, "both work", ready(m, 2))
+	if b, err := m.Logs("a", 100); err != nil || string(b) != "hello\n" {
+		t.Errorf("logs: %q, %v", b, err)
+	}
+
+	// One ends by itself and starts again.
+	if err := os.Remove(r.file("a")); err != nil {
+		t.Fatal(err)
+	}
+	until(t, "a was restarted", func() bool {
+		all, _ := m.Report()
+		return all[0].Restarts == 1 && all[0].Ready
+	})
+	if line := lastLine(m.dir + "/a/log"); line != "hello" {
+		t.Errorf("last line: %q", line)
+	}
+
+	// A new agent takes over what runs, and removes what it does not know.
+	stop()
+	if err := os.WriteFile(r.file("old"), []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := r.started.Load()
+	m, _, stop = startTest(t, r, m.dir)
+	defer stop()
+	m.Set(private, []garden.Replica{replica("a", 10)}, nil)
+	until(t, "only a is left", func() bool {
+		ids, _ := r.List(t.Context())
+		return ready(m, 1)() && len(ids) == 1
+	})
+	if r.started.Load() != before {
+		t.Error("the new agent restarted a running container")
+	}
+}
+
+func TestNothingIsRemovedBeforeThePlanIsKnown(t *testing.T) {
+	m, r, stop := newTest(t)
+	defer stop()
+	if err := os.WriteFile(r.file("a"), []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if ids, _ := r.List(t.Context()); len(ids) != 1 {
+		t.Error("a container was removed without a plan")
+	}
+	_ = m
+}
+
+func TestSickContainer(t *testing.T) {
+	m, r, stop := newTest(t)
+	defer stop()
+	m.Set(private, []garden.Replica{replica("a", 10)}, nil)
+	until(t, "a works", ready(m, 1))
+	r.sick.Store(true)
+	until(t, "a is not ready", func() bool {
+		all, _ := m.Report()
+		return !all[0].Ready && all[0].Message == "nothing answers"
+	})
+	until(t, "a was restarted", func() bool { return r.started.Load() > 1 })
+}
+
+func TestRotate(t *testing.T) {
+	name := t.TempDir() + "/log"
+	if err := os.WriteFile(name, []byte(strings.Repeat("x", maxLog)+"end"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := rotate(name); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(name + ".1")
+	i, _ := os.Stat(name)
+	if len(b) != maxLog || !strings.HasSuffix(string(b), "xend") || i.Size() != 0 {
+		t.Errorf("%d bytes kept, %d left", len(b), i.Size())
+	}
+}
+
+func TestFindOnlyWithinProject(t *testing.T) {
+	m := New(nil, 1, "", Delays{})
+	at := func(s string) netip.Addr { return netip.MustParseAddr(s) }
+	m.Set(private, nil, []garden.Endpoint{
+		{Project: "p", App: "web", Address: at("10.90.1.10"), Ready: true},
+		{Project: "p", App: "db", Address: at("10.90.2.10"), Ready: true},
+		{Project: "p", App: "db", Address: at("10.90.3.10")},
+		{Project: "q", App: "other", Address: at("10.90.2.11"), Ready: true},
+	})
+	if found, _, _ := m.Find(at("10.90.1.10"), "db"); len(found) != 1 || found[0] != at("10.90.2.10") {
+		t.Errorf("db: %v", found)
+	}
+	if found, exists, _ := m.Find(at("10.90.1.10"), "other"); len(found) != 0 || exists {
+		t.Errorf("another project is visible: %v", found)
+	}
+	if _, _, known := m.Find(at("10.90.1.1"), "db"); known {
+		t.Error("strangers get answers")
+	}
+}
