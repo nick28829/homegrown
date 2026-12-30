@@ -330,7 +330,7 @@ Each milestone ends with something usable.
 - gVisor. Debian and Ubuntu package it, but in versions from 2024 and 2023, which is too old for a security boundary. The alternative is Google's package source on every server.
 - marking resources in the UI that OpenTofu manages
 
-*Since 2026-12-30:* the UI, the OpenTofu provider, second factors, volumes, secrets, private registries, scheduled tasks, disk limits, and restarts of the agent without lost connections.
+*Since 2026-12-30:* documentation and a website, the UI, the OpenTofu provider, second factors, volumes, secrets, private registries, scheduled tasks, disk limits, and restarts of the agent without lost connections.
 
 **M3: Object storage.** Gateway, RustFS driver and the replication framework.
 *Done when* one server can be lost with no failed reads, and growth from 1 to 3 servers is automatic.
@@ -359,7 +359,8 @@ packaging/           apt packages and install script
 test/faults/         multi-server failure tests
 prototypes/          throwaway experiments, not part of any release
 scripts/             development and CI helpers
-docs/                documentation and decision records
+docs/                documentation and this plan
+website/             turns docs/ into homegrown.tech
 ```
 
 ## 13. Main risks

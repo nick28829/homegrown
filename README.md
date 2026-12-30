@@ -18,110 +18,24 @@ Homegrown turns servers you already have (cloud VMs, rack servers, Raspberry Pis
 
 ## Try it
 
-There is no package repository yet. Build the packages with `make snapshot` and install the `.deb` from `dist/` on Debian 13 or Ubuntu 24.04. Servers with a public address need TCP 7443, UDP 51820 and UDP 52001 to 52250 open.
-
-On the first server:
+There is no package repository yet, so you build the packages yourself. [Install](docs/install.md) explains how, and which ports to open. Then, on the first server:
 
 ```bash
 sudo homegrown init --site datacenter
 ```
 
 ```bash
-sudo homegrown token
-```
-
-The second command prints the command to run on the next server. `sudo homegrown status` shows all servers and what the garden can survive.
-
-Run an app on the garden, from a server that is part of its control plane:
-
-```bash
 sudo homegrown deploy web --image nginx:alpine --port 80 --health / --replicas 2
 ```
 
-`sudo homegrown apps` shows the containers. Others in the same project reach the app at `http://web`.
+[Your first garden](docs/first-garden.md) goes on from here: more servers, the web interface, and working from your own computer.
 
-### Open the web interface
+## Documentation
 
-It needs no domain. Run this on your own computer, once you are signed in there as described under [Work with others](#work-with-others):
-
-```bash
-homegrown ui
-```
-
-Once the garden has a gateway, `sudo homegrown domain garden.example.com` makes it reachable there as well.
-
-### Keep data and passwords
-
-`secret set` asks for the value, or reads it from another program:
-
-```bash
-sudo homegrown secret set db-password
-```
-
-```bash
-sudo homegrown deploy db --image postgres:18 --port 5432 --volume data=/var/lib/postgresql --secret POSTGRES_PASSWORD=db-password
-```
-
-> [!CAUTION]
-> A volume is on one server and has no backup yet. If that server is lost, so is the data.
-
-A task runs and ends by itself. The times are in UTC:
-
-```bash
-sudo homegrown deploy report --image ghcr.io/acme/report:1 --schedule "30 2 * * *"
-```
-
-For private images, sign in once per project with `homegrown registry login ghcr.io --user NAME`.
-
-### Serve it on the internet
-
-Choose a server with a public address as gateway, open TCP 80 and 443 there, and point a DNS record at it. Certificates come from Let's Encrypt.
-
-```bash
-sudo homegrown gateway add SERVER
-```
-
-```bash
-sudo homegrown deploy web --image nginx:alpine --port 80 --health / --replicas 2 --domain shop.example.com
-```
-
-`deploy` always describes the whole app, so repeat the options that should stay. `sudo homegrown apps` says when the domain works, or what is missing.
-
-### Work with others
-
-Add an operator, who may do everything, or leave the option out for someone who only works in projects:
-
-```bash
-sudo homegrown user add anna --operator
-```
-
-This prints an invitation. Anna runs it on any computer with the `homegrown` program (Linux or macOS), chooses a password, and can use the same commands from there, without `sudo`.
-
-```bash
-homegrown project add shop
-```
-
-```bash
-homegrown project grant shop ben developer
-```
-
-| Role | Can do |
-|---|---|
-| `viewer` | See apps and logs, but not the values of variables |
-| `developer` | Also deploy and delete apps |
-| `admin` | Also manage members and tokens, and delete the project |
-
-For CI, `homegrown machine add NAME --project shop` prints a token. With it in the variable `HOMEGROWN_TOKEN`, all commands act on the garden in that role. `homegrown audit` shows who changed what.
-
-## When servers are lost
-
-A garden with three or more servers continues by itself when one fails. If most servers of the control plane are gone for good, run this on one that is left:
-
-```bash
-sudo homegrown recover
-```
-
-It continues with the data of that server. Others that come back later join again by themselves.
+- [Deploy apps](docs/apps.md), with [domains and HTTPS](docs/domains.md), [secrets](docs/secrets.md), [volumes](docs/volumes.md) and [scheduled tasks](docs/tasks.md)
+- [Work as a team](docs/people.md), [deploy from CI](docs/ci.md) or [use OpenTofu](docs/opentofu.md)
+- [Run the servers](docs/servers.md), and what to do [when some fail](docs/failures.md)
+- [All pages](docs/README.md)
 
 ## More
 
