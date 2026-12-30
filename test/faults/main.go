@@ -1,3 +1,5 @@
+//go:build linux
+
 // The fault tests run the real homegrown binary on simulated servers and
 // check that the garden survives what it promises to survive.
 package main
