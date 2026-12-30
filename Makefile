@@ -11,6 +11,10 @@ IN_DOCKER = docker run --rm -u $(shell id -u):$(shell id -g) -e HOME=/tmp -v $(C
 ui:
 	$(IN_DOCKER) $(NODE) sh -c "cd ui && npm ci --no-fund --no-audit && npm run build"
 
+# The website of the project, from docs/ and website/, into website/dist/.
+website:
+	$(IN_DOCKER) -e BASE_PATH $(NODE) sh -c "cd website && npm ci --no-fund --no-audit && npm run build"
+
 # docs/commands.md comes from the program itself.
 docs:
 	go test ./cmd/homegrown -run TestCommandReference -update
@@ -39,4 +43,4 @@ dist: ui
 setup:
 	git config core.hooksPath .githooks
 
-.PHONY: ui docs build test lint snapshot dist setup
+.PHONY: ui website docs build test lint snapshot dist setup

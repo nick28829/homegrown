@@ -6,3 +6,6 @@
 /ui/node_modules/
 /ui/dist/*
 !/ui/dist/.gitkeep
+/website/node_modules/
+/website/dist/
+/website/.vitepress/cache/

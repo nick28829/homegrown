@@ -9,7 +9,7 @@
   "packages": {
     ".": {
       "package-name": "homegrown",
-      "exclude-paths": ["docs", "prototypes"]
+      "exclude-paths": ["docs", "prototypes", "website"]
     }
   }
 }
