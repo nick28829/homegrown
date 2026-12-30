@@ -34,12 +34,19 @@ func newClient(id *pki.Identity) *client {
 type apiError struct {
 	code int
 	text string
+	need string
 }
 
 // SignedOut reports whether the garden does not accept a session any more.
 func SignedOut(err error) bool {
 	var e *apiError
 	return errors.As(err, &e) && e.code == http.StatusUnauthorized
+}
+
+// NeedsCode reports whether signing in also needs the code of an app.
+func NeedsCode(err error) bool {
+	var e *apiError
+	return errors.As(err, &e) && e.need == garden.NeedCode
 }
 
 func (e *apiError) Error() string { return e.text }
@@ -93,7 +100,7 @@ func authorized(ctx context.Context, c *http.Client, secret, url, method string,
 		if json.Unmarshal(raw, &e) != nil || e.Error == "" {
 			e.Error = resp.Status
 		}
-		return &apiError{resp.StatusCode, e.Error}
+		return &apiError{resp.StatusCode, e.Error, e.Need}
 	}
 	if out == nil {
 		return nil

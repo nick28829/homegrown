@@ -45,6 +45,12 @@ type User struct {
 	Operator bool
 	Created  time.Time
 	Password string `json:",omitempty"` // hash, only within the control plane
+	// Factor is the encrypted secret of an authenticator app, if the user has
+	// one. NewFactor waits for its first code. Codes count only once, so
+	// Step is the latest one that was used.
+	Factor    []byte `json:",omitempty"`
+	NewFactor []byte `json:",omitempty"`
+	Step      int64  `json:",omitempty"`
 }
 
 // UserStatus describes a user for people.
@@ -53,6 +59,7 @@ type UserStatus struct {
 	Operator bool
 	Created  time.Time
 	Invited  bool            // has not chosen a password yet
+	Factor   bool            // needs a code to sign in
 	Projects map[string]Role `json:",omitempty"`
 }
 
@@ -122,7 +129,16 @@ type Session struct {
 	Expires time.Time
 }
 
-type LoginRequest struct{ Name, Password string }
+type LoginRequest struct {
+	Name, Password string
+	Code           string `json:",omitempty"` // of the authenticator app
+}
+
+// Factor is what an authenticator app needs.
+type Factor struct {
+	Secret string
+	URL    string // the content of the QR code
+}
 
 // AcceptRequest uses an invitation.
 type AcceptRequest struct{ Secret, Password string }
@@ -131,6 +147,8 @@ type AcceptRequest struct{ Secret, Password string }
 type Me struct {
 	Name      string
 	Operator  bool
+	User      bool // a person, not a machine or the administrator of a server
+	Factor    bool // needs a code to sign in
 	Projects  map[string]Role
 	Addresses []string // where the garden can be reached now
 }

@@ -159,7 +159,15 @@ func WriteResult(w http.ResponseWriter, v any, err error) {
 			f = failure{503, "the control plane is not available: " + err.Error()}
 		}
 		w.WriteHeader(f.code)
-		v = garden.Error{Error: f.text}
+		e := garden.Error{Error: f.text}
+		if f == errNeedCode {
+			e.Need = garden.NeedCode
+		}
+		v = e
+	}
+	if c, ok := v.(cookied); ok {
+		http.SetCookie(w, &c.cookie)
+		v = c.v
 	}
 	_ = json.NewEncoder(w).Encode(v)
 }

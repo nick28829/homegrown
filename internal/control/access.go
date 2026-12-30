@@ -47,6 +47,7 @@ type actor struct {
 	name     string // for the audit log
 	user     string // empty for machine tokens and the server's administrator
 	operator bool
+	factor   bool
 	session  string // key of the session
 	// projects are those that a user or a machine token has a role in.
 	projects map[string]garden.Role
@@ -61,6 +62,10 @@ var errSignIn = failure{401, "you are not signed in, or no longer. Use: homegrow
 // identify finds out who sent a request from its secret.
 func (s *Server) identify(ctx context.Context, r *http.Request) (actor, error) {
 	secret, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	// Other websites can make a browser send the cookie, but not this header.
+	if c, err := r.Cookie(webCookie); !ok && err == nil && fromWeb(r) {
+		secret, ok = c.Value, strings.HasPrefix(c.Value, sessionPrefix)
+	}
 	switch {
 	case ok && strings.HasPrefix(secret, sessionPrefix):
 		return s.session(ctx, secret)
@@ -87,7 +92,7 @@ func (s *Server) session(ctx context.Context, secret string) (actor, error) {
 	if err != nil {
 		return actor{}, err
 	}
-	a := actor{name: u.Name, user: u.Name, operator: u.Operator, session: key, projects: map[string]garden.Role{}}
+	a := actor{name: u.Name, user: u.Name, operator: u.Operator, factor: u.Factor != nil, session: key, projects: map[string]garden.Role{}}
 	all, err := list[garden.Project](ctx, s, keyProjects)
 	for _, p := range all {
 		if role, ok := p.Members[u.Name]; ok {
@@ -171,14 +176,26 @@ func (s *Server) login(ctx context.Context, r *http.Request, q garden.LoginReque
 	if err != nil {
 		return garden.Session{}, err
 	}
-	s.attempts.add(key, ok, time.Now())
+	if ok && u.Factor != nil {
+		if q.Code == "" {
+			return garden.Session{}, errNeedCode
+		}
+		err := s.checkFactor(&u, u.Factor, q.Code)
+		s.attempts.add(key, err == nil, time.Now())
+		if err != nil {
+			return garden.Session{}, err
+		}
+	} else {
+		s.attempts.add(key, ok, time.Now())
+	}
 	if !ok {
 		return garden.Session{}, failure{401, "the name or the password is wrong"}
 	}
+	write := put(keyUsers+u.Name, u) // the code was used
 	session, put := newSession(u.Name)
 	// The password must still be the same, and the user exist.
 	ok, err = s.change(ctx, garden.Change{By: u.Name, Action: "sign in"},
-		[]clientv3.Cmp{at(keyUsers+u.Name, rev)}, put)
+		[]clientv3.Cmp{at(keyUsers+u.Name, rev)}, put, write)
 	if err == nil && !ok {
 		err = failure{409, "the user was changed at the same time, try again"}
 	}
@@ -248,6 +265,7 @@ func (s *Server) accept(ctx context.Context, q garden.AcceptRequest) (garden.Ses
 	if u.Password, err = hashPassword(ctx, q.Password); err != nil {
 		return garden.Session{}, err
 	}
+	u.Factor, u.NewFactor = nil, nil // maybe the phone was lost
 	session, signIn := newSession(u.Name)
 	ok, err := s.change(ctx, garden.Change{By: u.Name, Action: "choose a password"},
 		[]clientv3.Cmp{present(key), at(keyUsers+u.Name, rev)}, clientv3.OpDelete(key), put(keyUsers+u.Name, u), signIn)
@@ -288,7 +306,9 @@ func (s *Server) publicAddresses(st garden.Status) []string {
 
 func (s *Server) me(ctx context.Context, by actor) (garden.Me, error) {
 	st, err := s.status(ctx)
-	return garden.Me{Name: by.name, Operator: by.operator, Projects: by.projects, Addresses: s.publicAddresses(st)}, err
+	return garden.Me{
+		Name: by.name, User: by.user != "", Factor: by.factor, Operator: by.operator, Projects: by.projects, Addresses: s.publicAddresses(st),
+	}, err
 }
 
 func (s *Server) users(ctx context.Context) ([]garden.UserStatus, error) {
@@ -299,7 +319,7 @@ func (s *Server) users(ctx context.Context) ([]garden.UserStatus, error) {
 	projects, err := list[garden.Project](ctx, s, keyProjects)
 	all := []garden.UserStatus{}
 	for _, u := range users {
-		v := garden.UserStatus{Name: u.Name, Operator: u.Operator, Created: u.Created, Invited: u.Password == "", Projects: map[string]garden.Role{}}
+		v := garden.UserStatus{Name: u.Name, Operator: u.Operator, Created: u.Created, Invited: u.Password == "", Factor: u.Factor != nil, Projects: map[string]garden.Role{}}
 		for _, p := range projects {
 			if role, ok := p.Members[u.Name]; ok {
 				v.Projects[p.Name] = role

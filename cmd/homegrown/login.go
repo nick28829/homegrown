@@ -92,15 +92,19 @@ func (c *cli) signIn(ctx context.Context, args []string) error {
 		// Only a public certificate proves here that this is the right garden.
 		a.Addresses = []string{net.JoinHostPort(rest[0], "443")}
 		if *name == "" {
-			_, _ = fmt.Fprint(c.stderr, "Name: ")
-			line, _ := in.ReadString('\n')
-			*name = strings.TrimSpace(line)
+			*name = c.ask(in, "Name: ")
 		}
 		password, err := c.password(in, "Password: ")
 		if err != nil {
 			return err
 		}
-		if err := agent.CallFrom(ctx, a, "POST", "/api/v1/login", garden.LoginRequest{Name: *name, Password: password}, &s); err != nil {
+		q := garden.LoginRequest{Name: *name, Password: password}
+		err = agent.CallFrom(ctx, a, "POST", "/api/v1/login", q, &s)
+		if agent.NeedsCode(err) {
+			q.Code = c.ask(in, "Code of your authenticator app: ")
+			err = agent.CallFrom(ctx, a, "POST", "/api/v1/login", q, &s)
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -112,6 +116,49 @@ func (c *cli) signIn(ctx context.Context, args []string) error {
 		return err
 	}
 	return c.print("You are signed in as %s until %s.\n", s.User, s.Expires.Local().Format("2 January 2006"))
+}
+
+func (c *cli) ask(in *bufio.Reader, prompt string) string {
+	_, _ = fmt.Fprint(c.stderr, prompt)
+	line, _ := in.ReadString('\n')
+	return strings.TrimSpace(line)
+}
+
+// factor turns the code of an authenticator app on or off for signing in.
+func (c *cli) factor(ctx context.Context, args []string) error {
+	in := bufio.NewReader(os.Stdin)
+	const route = "/api/v1/factor"
+	return c.sub(ctx, "factor", args, map[string]func(context.Context, []string) error{
+		"on": func(ctx context.Context, args []string) error {
+			if _, err := c.flags(flag.NewFlagSet("factor on", flag.ContinueOnError), args, 0, "factor on"); err != nil {
+				return err
+			}
+			password, err := c.password(in, "Your password: ")
+			if err != nil {
+				return err
+			}
+			var f garden.Factor
+			if err := c.call(ctx, "POST", route, password, &f); err != nil {
+				return err
+			}
+			if err := c.print("Add this to your authenticator app, with \"enter a key\":\n\n  %s\n\nOr use this link: %s\n\n", f.Secret, f.URL); err != nil {
+				return err
+			}
+			if err := c.call(ctx, "PUT", route, c.ask(in, "Code that the app shows: "), nil); err != nil {
+				return err
+			}
+			return c.print("From now on, you need a code to sign in. If you lose the app, an operator can help with: homegrown user invite\n")
+		},
+		"off": func(ctx context.Context, args []string) error {
+			if _, err := c.flags(flag.NewFlagSet("factor off", flag.ContinueOnError), args, 0, "factor off"); err != nil {
+				return err
+			}
+			if err := c.call(ctx, "DELETE", route, c.ask(in, "Code that the app shows: "), nil); err != nil {
+				return err
+			}
+			return c.print("Your password is enough to sign in now.\n")
+		},
+	})
 }
 
 func (c *cli) password(in *bufio.Reader, prompt string) (string, error) {

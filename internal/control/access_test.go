@@ -92,18 +92,24 @@ func (c person) must(method, path string, in, out any) {
 
 const password = "correct horse battery"
 
-func TestAccess(t *testing.T) {
-	s := testServer(t)
-	ctx := t.Context()
+// fill creates a garden with one server.
+func fill(t *testing.T, s *Server) {
+	t.Helper()
 	ca, _ := pki.NewCA()
 	key, _ := ca.KeyPEM()
 	window, _ := garden.ParseWindow("never")
-	if err := s.Init(ctx, Bootstrap{
+	if err := s.Init(t.Context(), Bootstrap{
 		CACert: pki.CertPEM(ca.Cert.Raw), CAKey: key, Settings: garden.Settings{Range: s.cfg.Range, Window: window},
 		Node: garden.Node{ID: 1, Name: "one", CertHash: "h"},
 	}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestAccess(t *testing.T) {
+	s := testServer(t)
+	fill(t, s)
+	ctx := t.Context()
 	root := person{t, s.People(true), ""}
 	stranger := person{t, s.People(false), ""}
 	invite := func(name string, operator bool) string {

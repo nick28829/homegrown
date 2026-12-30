@@ -139,7 +139,13 @@ type JoinResponse struct {
 }
 
 // Error is the API's answer when something went wrong.
-type Error struct{ Error string }
+type Error struct {
+	Error string
+	Need  string `json:",omitempty"` // what would help, for example NeedCode
+}
+
+// NeedCode means that the password is right, but a code is missing.
+const NeedCode = "code"
 
 func (v View) Node(id int) (Node, bool) {
 	for _, n := range v.Nodes {

@@ -54,6 +54,27 @@ func (s *Server) routes() []route {
 			}
 			return nil, s.logout(r.Context(), by)
 		}},
+		{"POST /api/v1/factor", signedIn, func(r *http.Request, by actor) (any, error) {
+			var password string
+			if err := body(r, &password); err != nil {
+				return nil, err
+			}
+			return s.newFactor(r.Context(), by, password)
+		}},
+		{"PUT /api/v1/factor", signedIn, func(r *http.Request, by actor) (any, error) {
+			var code string
+			if err := body(r, &code); err != nil {
+				return nil, err
+			}
+			return nil, s.startFactor(r.Context(), by, code)
+		}},
+		{"DELETE /api/v1/factor", signedIn, func(r *http.Request, by actor) (any, error) {
+			var code string
+			if err := body(r, &code); err != nil {
+				return nil, err
+			}
+			return nil, s.stopFactor(r.Context(), by, code)
+		}},
 		{"GET /api/v1/me", signedIn, func(r *http.Request, by actor) (any, error) { return s.me(r.Context(), by) }},
 
 		{"GET /api/v1/status", operator, func(r *http.Request, _ actor) (any, error) { return s.status(r.Context()) }},
@@ -230,10 +251,42 @@ func (s *Server) People(root bool) http.Handler {
 			if err := permit(by, t.who, r.PathValue("project")); err != nil {
 				return nil, err
 			}
-			return t.do(r, by)
+			v, err := t.do(r, by)
+			if fromWeb(r) && err == nil {
+				v = webResult(r, v)
+			}
+			return v, err
 		}))
 	}
 	return m
+}
+
+// Browsers keep the session in a cookie that scripts cannot read.
+const (
+	webCookie = "__Host-homegrown"
+	webHeader = "X-Homegrown-Web"
+)
+
+func fromWeb(r *http.Request) bool { return r.Header.Get(webHeader) != "" }
+
+// cookied is an answer that also sets a cookie.
+type cookied struct {
+	v      any
+	cookie http.Cookie
+}
+
+func webResult(r *http.Request, v any) any {
+	c := http.Cookie{Name: webCookie, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode}
+	if s, ok := v.(garden.Session); ok {
+		c.Value, c.Expires = s.Secret, s.Expires
+		s.Secret = ""
+		return cookied{s, c}
+	}
+	if r.URL.Path == "/api/v1/logout" {
+		c.MaxAge = -1
+		return cookied{v, c}
+	}
+	return v
 }
 
 // permit decides whether someone may use a route.
