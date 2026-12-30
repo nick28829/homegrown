@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
@@ -70,7 +71,7 @@ func Create(dir string, srv Server, settings garden.Settings) error {
 	}
 	node := garden.Node{
 		ID: id, Name: srv.Name, Site: srv.Site, Public: srv.Public, Joined: time.Now().UTC(),
-		PublicKey: wg.PublicKey().String(), CertHash: pki.Fingerprint(tls.Pair.Leaf),
+		PublicKey: wg.PublicKey().String(), CertHash: pki.Fingerprint(tls.Leaf()),
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -88,7 +89,7 @@ func store(dir string, id Identity, root, cert, key []byte, v garden.View) error
 	for _, f := range []struct {
 		name string
 		data []byte
-	}{{fileRoot, root}, {fileCert, cert}, {fileKey, key}} {
+	}{{fileRoot, root}, {fileCert, slices.Concat(cert, key)}} {
 		if err := system.WriteFile(filepath.Join(dir, f.name), f.data); err != nil {
 			return err
 		}

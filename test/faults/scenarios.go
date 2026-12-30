@@ -300,6 +300,8 @@ var scenarios = []scenario{
 	{"renew certificates", renew},
 	{"people and machines", people},
 	{"volumes, secrets and tasks", data},
+	{"new certificates", certificates},
+	{"recover from one server", recovery},
 	{"join tokens", func(w *world) {
 		vm, home, pi := w.vm("vm", 1), w.home("home", 1), w.home("pi", 2)
 		other := w.vm("other", 9)

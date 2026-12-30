@@ -43,7 +43,9 @@ type Config struct {
 	// VaultFile holds the key for secrets, and FetchKey asks other servers of
 	// the control plane for it.
 	VaultFile string
-	FetchKey  func(ctx context.Context) ([]byte, error)
+	// Recover makes this server the only one of the control plane.
+	Recover  bool
+	FetchKey func(ctx context.Context) ([]byte, error)
 }
 
 type Server struct {
@@ -59,7 +61,18 @@ type Server struct {
 
 // Self describes this server as a member with a vote.
 func (s *Server) Self() garden.Member {
-	return garden.Member{ID: s.cfg.ID, Name: memberName(s.cfg.ID), PeerURL: peerURL(s.cfg.Range, s.cfg.ID)}
+	return garden.Member{ID: s.cfg.ID, Name: memberName(s.cfg.ID), PeerURL: peerURL(s.cfg.Range, s.cfg.ID), Etcd: uint64(s.etcd.Server.MemberID())}
+}
+
+// Outdated reports whether this server's data is from an earlier membership.
+// Those who are added again have no vote until they have all data.
+func (s *Server) Outdated(members []garden.Member) bool {
+	for _, m := range members {
+		if m.ID == s.cfg.ID {
+			return m.Learner && m.Etcd != 0 && m.Etcd != uint64(s.etcd.Server.MemberID())
+		}
+	}
+	return false
 }
 
 func memberName(id int) string { return "node-" + strconv.Itoa(id) }
@@ -93,6 +106,7 @@ func Start(cfg Config) (*Server, error) {
 		}
 		c.InitialCluster = strings.Join(all, ",")
 	}
+	c.ForceNewCluster = cfg.Recover
 	// A connection may pause for about 3 s when its path changes. That must
 	// not cause an election.
 	c.TickMs, c.ElectionMs = 500, 5000
@@ -162,7 +176,7 @@ func (s *Server) members(ctx context.Context) ([]garden.Member, map[int]uint64, 
 		if err != nil {
 			return nil, nil, err
 		}
-		all = append(all, garden.Member{ID: id, Name: memberName(id), PeerURL: m.PeerURLs[0], Learner: m.IsLearner})
+		all = append(all, garden.Member{ID: id, Name: memberName(id), PeerURL: m.PeerURLs[0], Learner: m.IsLearner, Etcd: m.ID})
 		ids[id] = m.ID
 	}
 	return all, ids, nil

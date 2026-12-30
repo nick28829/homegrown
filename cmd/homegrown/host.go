@@ -41,6 +41,7 @@ func host() (agent.Host, error) {
 	authority, err := testAuthority(dir)
 	return agent.Host{
 		BootID: bootID, Runtime: fake, Images: fake, Authority: authority,
+		Renew:          func() bool { return os.Remove(file("renew")) == nil },
 		RebootRequired: func() bool { _, err := os.Stat(file("reboot-required")); return err == nil },
 		Reboot:         func() error { return os.WriteFile(file("rebooting"), nil, 0o600) },
 	}, err

@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io/fs"
@@ -13,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"homegrown.tech/internal/control"
@@ -29,7 +31,8 @@ const (
 	fileIdentity  = "identity.json"
 	fileRoot      = "garden.pem"
 	fileCert      = "server.pem"
-	fileKey       = "server-key.pem"
+	fileOldKey    = "server-key.pem"
+	fileRecover   = "recover" // this server continues alone
 	fileView      = "view.json"
 	fileAddresses = "addresses.json"
 	fileBootstrap = "bootstrap.json"
@@ -64,16 +67,18 @@ type Host struct {
 	Runtime        workload.Runtime
 	Images         control.Images
 	Authority      gateway.Authority
+	Renew          func() bool // the certificate, even if it is not time yet
 }
 
 type Agent struct {
-	cfg  Config
-	id   Identity
-	tls  *pki.Identity
-	net  *network.Manager
-	http *client
-	work *workload.Manager
-	gate *gateway.Manager
+	cfg     Config
+	id      Identity
+	tls     *pki.Identity
+	net     *network.Manager
+	http    atomic.Pointer[client]
+	renewed time.Time // last attempt
+	work    *workload.Manager
+	gate    *gateway.Manager
 
 	mu       sync.Mutex
 	view     garden.View // last answer of the control plane, also on disk
@@ -110,7 +115,7 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	a.http = newClient(a.tls)
+	a.http.Store(newClient(a.tls))
 	closeAPI, err := a.listen()
 	if err != nil {
 		return err
@@ -126,7 +131,7 @@ func Run(ctx context.Context, cfg Config) error {
 		ID:      a.id.ID, Dir: a.file(dirCerts), Garden: pki.Fingerprint(a.tls.Root), Authority: cfg.Host.Authority,
 		API: a.endpoints, TLS: a.tls.Stranger(),
 		Certs: func(ctx context.Context, q garden.CertRequest) (r garden.CertResponse, err error) {
-			err = a.http.call(ctx, a.endpoints(), "POST", "/v1/certs", q, &r)
+			err = a.http.Load().call(ctx, a.endpoints(), "POST", "/v1/certs", q, &r)
 			return r, err
 		},
 	})
@@ -137,6 +142,7 @@ func Run(ctx context.Context, cfg Config) error {
 	go a.dns(ctx, network.Address(a.view.Settings.Range, a.id.ID), sockets)
 	for {
 		a.runControl(ctx)
+		a.renew(ctx)
 		a.report(ctx)
 		select {
 		case <-ctx.Done():
@@ -165,20 +171,47 @@ func (a *Agent) dns(ctx context.Context, address netip.Addr, sockets *system.Soc
 }
 
 func loadIdentity(dir string) (*pki.Identity, error) {
-	var pem [3][]byte
-	for i, f := range []string{fileRoot, fileCert, fileKey} {
-		var err error
-		if pem[i], err = os.ReadFile(filepath.Join(dir, f)); err != nil {
+	root, err := os.ReadFile(filepath.Join(dir, fileRoot))
+	if err != nil {
+		return nil, err
+	}
+	cert, err := os.ReadFile(filepath.Join(dir, fileCert))
+	if err != nil {
+		return nil, err
+	}
+	// The key was in its own file at first, but both must change together.
+	old := filepath.Join(dir, fileOldKey)
+	key, err := os.ReadFile(old)
+	if errors.Is(err, fs.ErrNotExist) {
+		return pki.ParseIdentity(root, cert, cert)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Contains(cert, []byte("PRIVATE KEY")) {
+		cert = append(cert, key...)
+		if err := system.WriteFile(filepath.Join(dir, fileCert), cert); err != nil {
 			return nil, err
 		}
 	}
-	return pki.ParseIdentity(pem[0], pem[1], pem[2])
+	if err := os.Remove(old); err != nil {
+		return nil, err
+	}
+	return pki.ParseIdentity(root, cert, cert)
 }
 
 // runControl starts or stops this server's part of the control plane.
 func (a *Agent) runControl(ctx context.Context) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.control != nil && a.current && a.control.Outdated(a.view.Members) {
+		log.Print("this server is a new part of the control plane, so it deletes its old data")
+		a.control.Close()
+		a.control = nil
+		if err := os.RemoveAll(a.file(dirEtcd)); err != nil {
+			log.Print(err)
+		}
+	}
 	if a.control != nil && a.control.Stopped() {
 		log.Print("etcd stopped")
 		a.control.Close()
@@ -209,16 +242,18 @@ func (a *Agent) runControl(ctx context.Context) {
 	}
 	cfg := control.Config{
 		ID: a.id.ID, Name: a.id.Name, Logs: a.logs, Dir: a.file(dirEtcd), Range: a.view.Settings.Range, Images: a.cfg.Host.Images,
-		CertFile: a.file(fileCert), KeyFile: a.file(fileKey), RootFile: a.file(fileRoot),
+		CertFile: a.file(fileCert), KeyFile: a.file(fileCert), RootFile: a.file(fileRoot),
 		Addresses: func() []netip.Addr { return system.Addresses(network.Device) },
 		VaultFile: a.file(fileVault),
 		FetchKey: func(ctx context.Context) (key []byte, err error) {
-			err = a.http.call(ctx, a.others(), "GET", "/v1/key", nil, &key)
+			err = a.http.Load().call(ctx, a.others(), "GET", "/v1/key", nil, &key)
 			return key, err
 		},
 	}
 	if boot == nil {
 		cfg.Members = a.view.Members
+		_, err := os.Stat(a.file(fileRecover))
+		cfg.Recover = err == nil
 	}
 	a.starting = true
 	go func() {
@@ -227,6 +262,9 @@ func (a *Agent) runControl(ctx context.Context) {
 		defer a.mu.Unlock()
 		if err == nil && boot != nil {
 			err = a.bootstrapped(s)
+		}
+		if err == nil && cfg.Recover {
+			err = a.recovered(s)
 		}
 		a.starting = false
 		if err != nil {
@@ -243,7 +281,7 @@ func (a *Agent) runControl(ctx context.Context) {
 
 func startControl(ctx context.Context, cfg control.Config, boot *control.Bootstrap) (*control.Server, error) {
 	s, err := control.Start(cfg)
-	if err != nil || boot == nil {
+	if err != nil || boot == nil && !cfg.Recover {
 		return s, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -255,6 +293,9 @@ func startControl(ctx context.Context, cfg control.Config, boot *control.Bootstr
 			return nil, ctx.Err()
 		case <-time.After(100 * time.Millisecond):
 		}
+	}
+	if boot == nil {
+		return s, nil
 	}
 	if err := s.Init(ctx, *boot); err != nil {
 		s.Close()
@@ -274,6 +315,90 @@ func (a *Agent) bootstrapped(s *control.Server) error {
 		s.Close()
 	}
 	return err
+}
+
+// recovered stores that this server is the only one of the control plane.
+func (a *Agent) recovered(s *control.Server) error {
+	a.view.Members = []garden.Member{s.Self()}
+	err := system.WriteJSON(a.file(fileView), a.view)
+	if err == nil {
+		err = os.Remove(a.file(fileRecover))
+	}
+	if err != nil {
+		s.Close()
+		return err
+	}
+	log.Print("this server continues the control plane alone")
+	return nil
+}
+
+// recover makes this server continue the garden without the other servers of
+// the control plane. They must be lost for good.
+func (a *Agent) recover(ctx context.Context) error {
+	if a.serving() != nil {
+		return control.Conflict("the control plane works. There is nothing to recover")
+	}
+	others := a.others()
+	for _, to := range others {
+		if a.http.Load().call(ctx, []netip.AddrPort{to}, "GET", "/v1/status", nil, nil) == nil {
+			return control.Conflict("the control plane works on another server (" + to.Addr().String() + ")")
+		}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	self := slices.IndexFunc(a.view.Members, func(m garden.Member) bool { return m.ID == a.id.ID })
+	switch {
+	case a.removed || self < 0:
+		return control.Conflict("this server has no copy of the control plane's data. Run this on a server that was part of it")
+	case a.view.Members[self].Learner:
+		return control.Conflict("this server may not have all data yet. Run this on another server of the control plane")
+	case a.starting:
+		return control.Conflict("the control plane is starting. Try again in a minute")
+	}
+	if err := system.WriteFile(a.file(fileRecover), nil); err != nil {
+		return err
+	}
+	if a.control != nil {
+		a.control.Close()
+		a.control = nil
+	}
+	return nil
+}
+
+// renew replaces the server's certificate long before it ends.
+func (a *Agent) renew(ctx context.Context) {
+	if time.Since(a.renewed) < 10*time.Minute || time.Now().Before(a.tls.RenewAt()) && (a.cfg.Host.Renew == nil || !a.cfg.Host.Renew()) {
+		return
+	}
+	a.renewed = time.Now()
+	if err := a.newCertificate(ctx); err != nil {
+		log.Printf("a new certificate for this server: %v", err)
+		return
+	}
+	log.Printf("this server has a new certificate until %s", a.tls.Leaf().NotAfter.Format(time.DateOnly))
+}
+
+func (a *Agent) newCertificate(ctx context.Context) error {
+	key, csr, err := pki.NewKey()
+	if err != nil {
+		return err
+	}
+	var cert []byte
+	if err := a.http.Load().call(ctx, a.endpoints(), "POST", "/v1/renew", csr, &cert); err != nil {
+		return err
+	}
+	next, err := pki.ParseIdentity(pki.CertPEM(a.tls.Root.Raw), cert, key)
+	if err != nil {
+		return err
+	}
+	// etcd reads this file again for each connection.
+	if err := system.WriteFile(a.file(fileCert), slices.Concat(cert, key)); err != nil {
+		return err
+	}
+	a.tls.Replace(next)
+	// Connections with the old certificate are refused from now on.
+	a.http.Swap(newClient(a.tls)).CloseIdleConnections()
+	return nil
 }
 
 func (a *Agent) serving() *control.Server {
@@ -298,7 +423,7 @@ func (a *Agent) report(ctx context.Context) {
 	r.Replicas, r.Runtime = a.work.Report()
 	r.Gateway = a.gate.Report()
 	var v garden.View
-	err := a.http.call(ctx, a.endpoints(), "POST", "/v1/report", r, &v)
+	err := a.http.Load().call(ctx, a.endpoints(), "POST", "/v1/report", r, &v)
 	if err != nil {
 		var refused *apiError
 		if errors.As(err, &refused) && refused.code == 403 {

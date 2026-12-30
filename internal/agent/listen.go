@@ -142,6 +142,10 @@ func (a *Agent) handler(root bool) http.Handler {
 			control.WriteResult(w, l, nil)
 			return
 		}
+		if root && r.Method == "POST" && r.URL.Path == "/v1/recover" {
+			control.WriteResult(w, nil, a.recover(r.Context()))
+			return
+		}
 		if id, ok := strings.CutPrefix(r.URL.Path, "/v1/logs/"); ok && r.Method == "GET" && !root {
 			a.mu.Lock()
 			view := a.view
@@ -168,7 +172,7 @@ func (a *Agent) handler(root bool) http.Handler {
 		}
 		if root && r.Method == "GET" && r.URL.Path == "/api/v1/status" {
 			var st garden.Status
-			err := a.http.call(r.Context(), a.endpoints(), "GET", "/v1/status", nil, &st)
+			err := a.http.Load().call(r.Context(), a.endpoints(), "GET", "/v1/status", nil, &st)
 			if err != nil {
 				err = control.Unreachable(err)
 			}
@@ -192,7 +196,7 @@ func (a *Agent) logs(ctx context.Context, c garden.Replica) (string, error) {
 	a.mu.Unlock()
 	var text string
 	to := netip.AddrPortFrom(network.Address(r, c.Node), garden.Port)
-	if err := a.http.call(ctx, []netip.AddrPort{to}, "GET", "/v1/logs/"+c.ID, nil, &text); err != nil {
+	if err := a.http.Load().call(ctx, []netip.AddrPort{to}, "GET", "/v1/logs/"+c.ID, nil, &text); err != nil {
 		return "", control.Unreachable(err)
 	}
 	return text, nil

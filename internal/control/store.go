@@ -162,6 +162,48 @@ func (s *Server) status(ctx context.Context) (garden.Status, error) {
 	return st, nil
 }
 
+// renew signs a new certificate for a server. The current one stays valid until
+// the server uses the new one, because this answer may get lost.
+func (s *Server) renew(ctx context.Context, id int, hash string, csr []byte) ([]byte, error) {
+	var n garden.Node
+	rev, err := s.getRev(ctx, nodeKey(id), &n)
+	if err != nil && !isNotFound(err) {
+		return nil, err
+	}
+	if !n.Uses(hash) {
+		return nil, failure{403, "this server is not part of the garden any more"}
+	}
+	ca, err := s.ca(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cert, err := ca.Sign(csr, id, nodeAddress(garden.Settings{Range: s.cfg.Range}, id))
+	if err != nil {
+		return nil, failure{400, "invalid certificate request"}
+	}
+	n.CertHash = hash
+	if n.NextCertHash, err = certHash(cert); err != nil {
+		return nil, err
+	}
+	ok, err := s.change(ctx, garden.Change{By: n.Name, Action: "renew certificate", Target: n.Name}, []clientv3.Cmp{at(nodeKey(id), rev)}, put(nodeKey(id), n))
+	if err == nil && !ok {
+		err = failure{409, "the server is being changed, try again"}
+	}
+	return cert, err
+}
+
+// useNext ends the old certificate of a server.
+func (s *Server) useNext(ctx context.Context, id int, hash string) error {
+	var n garden.Node
+	rev, err := s.getRev(ctx, nodeKey(id), &n)
+	if err != nil || n.NextCertHash != hash {
+		return err
+	}
+	n.CertHash, n.NextCertHash = hash, ""
+	_, err = s.db.Txn(ctx).If(at(nodeKey(id), rev)).Then(put(nodeKey(id), n)).Commit()
+	return err // the next report tries again if something else changed
+}
+
 // report stores what a server says about itself and answers with what it
 // should know and do.
 func (s *Server) report(ctx context.Context, id int, certHash string, p garden.Report) (garden.View, error) {
@@ -170,12 +212,14 @@ func (s *Server) report(ctx context.Context, id int, certHash string, p garden.R
 	if err != nil {
 		return v, err
 	}
-	known := false
-	for _, n := range st.Nodes {
-		known = known || n.ID == id && n.CertHash == certHash
-	}
-	if !known {
+	i := slices.IndexFunc(st.Nodes, func(n garden.NodeStatus) bool { return n.ID == id && n.Uses(certHash) })
+	if i < 0 {
 		return v, failure{403, "this server is not part of the garden any more"}
+	}
+	if st.Nodes[i].NextCertHash == certHash {
+		if err := s.useNext(ctx, id, certHash); err != nil {
+			return v, err
+		}
 	}
 	p.Node, p.At = id, time.Now().UTC()
 	key := strings.TrimPrefix(nodeKey(id), keyNodes)
@@ -285,6 +329,7 @@ func (s *Server) join(ctx context.Context, q garden.JoinRequest) (garden.JoinRes
 		if err != nil {
 			return resp, failure{400, "invalid certificate request"}
 		}
+		node.NextCertHash = ""
 		if node.CertHash, err = certHash(cert); err != nil {
 			return resp, err
 		}
@@ -404,12 +449,16 @@ func (s *Server) setSettings(ctx context.Context, c garden.Change, edit func(*ga
 
 func (s *Server) startReboot(ctx context.Context, st garden.Status, id int) error {
 	i := slices.IndexFunc(st.Nodes, func(n garden.NodeStatus) bool { return n.ID == id })
-	n := st.Nodes[i]
 	now := time.Now().UTC()
+	var n garden.Node
+	rev, err := s.getRev(ctx, nodeKey(id), &n)
+	if err != nil {
+		return err
+	}
 	n.Rebooted = now
-	_, err := s.db.Txn(ctx).If(absent(keyReboot), present(nodeKey(id))).Then(
-		put(keyReboot, garden.Reboot{Node: id, BootID: n.Report.BootID, At: now}),
-		put(nodeKey(id), n.Node),
+	_, err = s.db.Txn(ctx).If(absent(keyReboot), at(nodeKey(id), rev)).Then(
+		put(keyReboot, garden.Reboot{Node: id, BootID: st.Nodes[i].Report.BootID, At: now}),
+		put(nodeKey(id), n),
 	).Commit()
 	return err
 }

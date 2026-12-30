@@ -190,6 +190,26 @@ func (c *cli) reset(ctx context.Context, args []string) error {
 	return c.print("This server is no longer part of a garden.\n")
 }
 
+// recover continues a garden whose control plane lost its majority.
+func (c *cli) recover(ctx context.Context, args []string) error {
+	f := flag.NewFlagSet("recover", flag.ContinueOnError)
+	yes := f.Bool("yes", false, "do not ask")
+	if _, err := c.flags(f, args, 0, "recover [options]"); err != nil {
+		return err
+	}
+	if !*yes {
+		_ = c.print("Use this only if most servers of the control plane are lost for good. This server then continues alone with its copy of the data. The latest changes may be missing.\nServers that come back later join again by themselves. Do not run this on two servers.\nType \"recover\" to continue: ")
+		answer, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		if strings.TrimSpace(answer) != "recover" {
+			return errors.New("nothing was changed")
+		}
+	}
+	if err := agent.Call(ctx, c.socket, "POST", "/v1/recover", nil, nil); err != nil {
+		return err
+	}
+	return c.print("This server continues alone. It takes about 10 seconds, then look at: homegrown status\nRemove servers that are lost with: homegrown remove NAME\n")
+}
+
 // cleanup removes all containers from this server.
 func (c *cli) cleanup(ctx context.Context, _ []string) error {
 	h, err := host()

@@ -143,7 +143,7 @@ func (s *Server) shareKey(ctx context.Context, id int, hash string) ([]byte, err
 		return nil, err
 	}
 	for _, n := range st.Nodes {
-		if n.ID == id && n.CertHash == hash && (n.Voter || n.Learner) {
+		if n.ID == id && n.Uses(hash) && (n.Voter || n.Learner) {
 			return s.vault.get()
 		}
 	}

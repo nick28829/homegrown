@@ -19,6 +19,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -27,8 +28,11 @@ const (
 	// address and not by name.
 	serverName = "node.homegrown.internal"
 	nodePrefix = "node-"
-	// Certificates are not renewed yet, so they last for a long time.
-	validity = 20 * 365 * 24 * time.Hour
+	day        = 24 * time.Hour
+	validity   = 20 * 365 * day // of the garden's own certificate
+	// serverValidity is long, because servers renew after a third of it, and
+	// one that was off for longer than the rest has to join again.
+	serverValidity = 2 * 365 * day
 )
 
 type CA struct {
@@ -102,11 +106,15 @@ func (ca *CA) Sign(csr []byte, id int, address netip.Addr) ([]byte, error) {
 	if err := r.CheckSignature(); err != nil {
 		return nil, err
 	}
+	end := time.Now().Add(serverValidity)
+	if end.After(ca.Cert.NotAfter) {
+		end = ca.Cert.NotAfter
+	}
 	t := &x509.Certificate{
 		SerialNumber: serial(),
 		Subject:      pkix.Name{CommonName: nodePrefix + strconv.Itoa(id)},
 		NotBefore:    time.Now().Add(-24 * time.Hour),
-		NotAfter:     ca.Cert.NotAfter,
+		NotAfter:     end,
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
 		DNSNames:     []string{serverName},
@@ -143,8 +151,21 @@ func NodeID(c *x509.Certificate) (int, error) {
 
 // Identity is a server's certificate together with the garden's.
 type Identity struct {
-	Pair tls.Certificate
 	Root *x509.Certificate
+	pair atomic.Pointer[tls.Certificate]
+}
+
+// Leaf is the server's certificate.
+func (i *Identity) Leaf() *x509.Certificate { return i.pair.Load().Leaf }
+
+// Replace continues with another certificate for new connections.
+func (i *Identity) Replace(next *Identity) { i.pair.Store(next.pair.Load()) }
+
+// RenewAt says when the server should ask for a new certificate.
+func (i *Identity) RenewAt() time.Time {
+	c := i.Leaf()
+	third := c.NotAfter.Sub(c.NotBefore) / 3
+	return c.NotBefore.Add(min(third, serverValidity/3)) // the first ones lasted for 20 years
 }
 
 func ParseIdentity(root, cert, key []byte) (*Identity, error) {
@@ -162,7 +183,9 @@ func ParseIdentity(root, cert, key []byte) (*Identity, error) {
 	}
 	// Joining servers check the root against their token, so send it too.
 	pair.Certificate = append(pair.Certificate, r.Raw)
-	return &Identity{pair, r}, nil
+	i := &Identity{Root: r}
+	i.pair.Store(&pair)
+	return i, nil
 }
 
 func (i *Identity) pool() *x509.CertPool {
@@ -175,20 +198,20 @@ func (i *Identity) pool() *x509.CertPool {
 // which may only join.
 func (i *Identity) Server() *tls.Config {
 	return &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{i.Pair},
-		ClientAuth:   tls.VerifyClientCertIfGiven,
-		ClientCAs:    i.pool(),
+		MinVersion:     tls.VersionTLS13,
+		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return i.pair.Load(), nil },
+		ClientAuth:     tls.VerifyClientCertIfGiven,
+		ClientCAs:      i.pool(),
 	}
 }
 
 // Client only talks to servers of the garden.
 func (i *Identity) Client() *tls.Config {
 	return &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{i.Pair},
-		RootCAs:      i.pool(),
-		ServerName:   serverName,
+		MinVersion:           tls.VersionTLS13,
+		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return i.pair.Load(), nil },
+		RootCAs:              i.pool(),
+		ServerName:           serverName,
 	}
 }
 
@@ -197,7 +220,7 @@ func (i *Identity) Client() *tls.Config {
 // the rights of a server.
 func (i *Identity) Stranger() *tls.Config {
 	c := i.Client()
-	c.Certificates = nil
+	c.GetClientCertificate = nil
 	return c
 }
 

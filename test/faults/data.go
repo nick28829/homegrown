@@ -110,3 +110,80 @@ func data(w *world) {
 		return len(found) == 1 && strings.HasPrefix(found[0].Name(), "deleted-")
 	})
 }
+
+// certificates replaces the certificates of all servers while they work.
+func certificates(w *world) {
+	vm, home, pi := three(w)
+	hashes := func() map[string]string {
+		all := map[string]string{}
+		if st, err := vm.status(); err == nil {
+			for _, n := range st.Nodes {
+				if n.NextCertHash == "" {
+					all[n.Name] = n.CertHash
+				}
+			}
+		}
+		return all
+	}
+	before := hashes()
+	for _, n := range []*node{vm, home, pi} {
+		must(os.WriteFile(n.dir("host/renew"), nil, 0o600))
+	}
+	w.within("all servers use new certificates", 40*time.Second, func() bool {
+		now := hashes()
+		for name, h := range before {
+			if now[name] == "" || now[name] == h {
+				return false
+			}
+		}
+		return true
+	})
+	// They still work after a restart, and etcd uses them for new connections.
+	for _, n := range []*node{home, vm, pi} {
+		n.crash()
+		n.powerOn()
+		w.settle(home, 60*time.Second, "vm", "home", "pi")
+	}
+}
+
+// recovery loses two of three servers and continues on the last one.
+func recovery(w *world) {
+	vm, home, pi := three(w)
+	must2(vm.cli("deploy", "web", "--image", "v1", "--port", "80", "--replicas", "3"))
+	w.ready(vm, "web", "v1", 3, 40*time.Second)
+	if _, err := home.cli("recover", "--yes"); err == nil {
+		w.fail("a working control plane was replaced")
+	}
+	vm.crash()
+	pi.crash()
+	time.Sleep(15 * time.Second)
+	if _, err := home.cli("token"); err == nil {
+		w.fail("one of three servers decides alone")
+	}
+	must2(home.cli("recover", "--yes"))
+	w.within("the last server decides alone", 40*time.Second, func() bool {
+		_, err := home.cli("deploy", "web", "--image", "v2", "--port", "80", "--replicas", "2")
+		return err == nil
+	})
+	w.ready(home, "web", "v2", 2, 100*time.Second)
+	// The others come back at the same time and would have a majority.
+	vm.powerOn()
+	pi.powerOn()
+	w.settle(home, 100*time.Second, "vm", "home", "pi")
+	for _, n := range []*node{vm, pi, home} {
+		if got := images(n, "web"); got != "v2" {
+			w.fail("%s says that %s runs", n.name, got)
+		}
+	}
+}
+
+func must2(_ string, err error) { must(err) }
+
+func images(n *node, name string) string {
+	for _, a := range apps(n) {
+		if a.Name == name {
+			return a.Spec.Image
+		}
+	}
+	return "nothing"
+}

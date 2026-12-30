@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/netip"
 	"testing"
+	"time"
 )
 
 func identity(t *testing.T, ca *CA, id int) *Identity {
@@ -76,8 +77,31 @@ func TestIdentity(t *testing.T) {
 	}
 	// A server that only shows the right root, without a certificate from it.
 	forged := stranger.Server()
-	forged.Certificates[0].Certificate = append(forged.Certificates[0].Certificate[:1:1], ca.Cert.Raw)
+	pair := *stranger.pair.Load()
+	pair.Certificate = append(pair.Certificate[:1:1], ca.Cert.Raw)
+	stranger.pair.Store(&pair)
 	if _, err := handshake(forged, JoinClient(Fingerprint(ca.Cert), &root)); err == nil {
 		t.Error("a forged server was accepted")
+	}
+}
+
+func TestRenewal(t *testing.T) {
+	ca, err := NewCA()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, client := identity(t, ca, 1), identity(t, ca, 7)
+	config := client.Client() // made before the renewal, as in a running agent
+	first := client.Leaf()
+	if left := time.Until(client.RenewAt()); left < 200*day || left > 250*day {
+		t.Errorf("renews in %v", left)
+	}
+	client.Replace(identity(t, ca, 7))
+	s, err := handshake(server.Server(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := Fingerprint(s.PeerCertificates[0]); got == Fingerprint(first) || got != Fingerprint(client.Leaf()) {
+		t.Error("the client still uses the old certificate")
 	}
 }

@@ -22,10 +22,17 @@ type Node struct {
 	Site      string
 	PublicKey string // WireGuard
 	CertHash  string // of the certificate the server must use
-	Public    []netip.Addr
-	Joined    time.Time
-	TokenHash string    `json:",omitempty"` // lets a server repeat a join whose answer got lost
-	Rebooted  time.Time `json:",omitzero"`  // last restart that Homegrown caused
+	// NextCertHash is of a new certificate that the server has not used yet.
+	NextCertHash string `json:",omitempty"`
+	Public       []netip.Addr
+	Joined       time.Time
+	TokenHash    string    `json:",omitempty"` // lets a server repeat a join whose answer got lost
+	Rebooted     time.Time `json:",omitzero"`  // last restart that Homegrown caused
+}
+
+// Uses reports whether this is the hash of a certificate of the server.
+func (n Node) Uses(hash string) bool {
+	return hash != "" && (hash == n.CertHash || hash == n.NextCertHash)
 }
 
 // Report is what a server says about itself every few seconds.
@@ -54,6 +61,9 @@ type Member struct {
 	Name    string
 	PeerURL string
 	Learner bool // receives the data but does not vote yet
+	// Etcd changes when a server is removed and added again. Its data from
+	// before is useless then.
+	Etcd uint64 `json:",string,omitempty"`
 }
 
 // Settings apply to the whole garden.

@@ -177,7 +177,7 @@ func (s *Server) certs(ctx context.Context, id int, hash string, q garden.CertRe
 	if err != nil {
 		return a, err
 	}
-	if !slices.ContainsFunc(st.Nodes, func(n garden.NodeStatus) bool { return n.ID == id && n.CertHash == hash && n.Gateway }) {
+	if !slices.ContainsFunc(st.Nodes, func(n garden.NodeStatus) bool { return n.ID == id && n.Uses(hash) && n.Gateway }) {
 		return a, failure{403, "only gateways may do this"}
 	}
 	if len(q.Key) > 1000 || q.Key == "" && q.Op != garden.CertList {

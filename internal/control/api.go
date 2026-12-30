@@ -86,6 +86,17 @@ func (s *Server) Nodes() http.Handler {
 		}
 		return s.certs(r.Context(), id, hash, q)
 	}))
+	m.HandleFunc("POST /v1/renew", handle(func(r *http.Request) (any, error) {
+		id, hash, err := caller(r)
+		if err != nil {
+			return nil, err
+		}
+		var csr []byte
+		if err := json.NewDecoder(r.Body).Decode(&csr); err != nil {
+			return nil, failure{400, "damaged request"}
+		}
+		return s.renew(r.Context(), id, hash, csr)
+	}))
 	m.HandleFunc("GET /v1/key", handle(func(r *http.Request) (any, error) {
 		id, hash, err := caller(r)
 		if err != nil {
@@ -103,7 +114,7 @@ func (s *Server) Nodes() http.Handler {
 			return nil, err
 		}
 		for _, n := range st.Nodes {
-			if n.ID == id && n.CertHash == hash {
+			if n.ID == id && n.Uses(hash) {
 				return st, nil
 			}
 		}
@@ -178,7 +189,7 @@ func FromControlPlane(r *http.Request, v garden.View) error {
 	}
 	n, ok := v.Node(id)
 	for _, m := range v.Members {
-		if ok && m.ID == id && !m.Learner && n.CertHash == hash {
+		if ok && m.ID == id && !m.Learner && n.Uses(hash) {
 			return nil
 		}
 	}
@@ -187,3 +198,6 @@ func FromControlPlane(r *http.Request, v garden.View) error {
 
 // Unreachable is the answer when no server of the control plane replied.
 func Unreachable(err error) error { return failure{503, err.Error()} }
+
+// Conflict is the answer if something is not possible as things are.
+func Conflict(why string) error { return failure{409, why} }
