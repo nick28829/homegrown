@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -34,6 +35,11 @@ type Spec struct {
 	MemoryMB int
 	// CPU limits a container, in thousandths of a core. 0 means no limit.
 	CPU int `json:",omitempty"`
+	// Volumes keep data when containers are replaced. The keys are their
+	// names and the values where the container sees them.
+	Volumes map[string]string `json:",omitempty"`
+	// Timeout is how many minutes a task may take.
+	Timeout int `json:",omitempty"`
 }
 
 // Version identifies the content of a spec.
@@ -49,8 +55,38 @@ type App struct {
 	Name     string
 	Replicas int
 	Domains  []string `json:",omitempty"` // under which the internet reaches the app
+	Schedule string   `json:",omitempty"` // makes it a task, which ends by itself. See ParseSchedule
 	Spec     Spec
 	Changed  time.Time
+}
+
+// Task reports whether the app does something and ends, instead of running all
+// the time.
+func (a App) Task() bool { return a.Schedule != "" }
+
+// Volume is where an app's data is. All volumes of an app are on one server.
+type Volume struct {
+	ID      string
+	Project string
+	App     string
+	Names   []string
+	Node    int
+	Users   int // number of the range of users that own the files
+	Created time.Time
+}
+
+func (v Volume) AppKey() string { return v.Project + "/" + v.App }
+
+// FirstUsers is above all slots, whose numbers belong to other containers.
+const FirstUsers = 300
+
+// VolumeStatus describes volumes for people.
+type VolumeStatus struct {
+	App     string
+	Names   []string
+	Server  string
+	Created time.Time
+	Used    bool // by the app as it is now
 }
 
 func (a App) Key() string { return a.Project + "/" + a.Name }
@@ -88,6 +124,24 @@ func (a App) Check() error {
 	case s.Health != "" && !urlPath.MatchString(s.Health):
 		return errors.New("the health check must be a path like /health")
 	}
+	if err := a.checkVolumes(); err != nil {
+		return err
+	}
+	if a.Task() {
+		if _, err := ParseSchedule(a.Schedule); err != nil {
+			return err
+		}
+		switch {
+		case s.Port != 0 || len(a.Domains) > 0:
+			return errors.New("a task cannot have a port or a domain")
+		case a.Replicas != 1:
+			return errors.New("a task runs in one container")
+		case s.Timeout < 1 || s.Timeout > 7*24*60:
+			return errors.New("a task can take 1 minute to 7 days")
+		}
+	} else if s.Timeout != 0 {
+		return errors.New("only tasks can have a time limit")
+	}
 	if len(a.Domains) > 0 && s.Port == 0 {
 		return errors.New("an app with a domain needs a port")
 	}
@@ -124,6 +178,35 @@ func (a App) Check() error {
 	return nil
 }
 
+func (a App) checkVolumes() error {
+	v := a.Spec.Volumes
+	if len(v) > 0 && a.Replicas > 1 {
+		return errors.New("an app with volumes can only have one replica, because its data is on one server")
+	}
+	if len(v) > 10 {
+		return errors.New("an app can have at most 10 volumes")
+	}
+	seen := map[string]bool{}
+	for name, p := range v {
+		if err := CheckName(name); err != nil {
+			return fmt.Errorf("volume: %w", err)
+		}
+		if !strings.HasPrefix(p, "/") || path.Clean(p) != p || p == "/" || strings.ContainsAny(p, "\x00\n") {
+			return fmt.Errorf("the volume %s needs a complete path in the container, for example /data", name)
+		}
+		for _, no := range []string{"/proc", "/sys", "/dev", "/etc"} {
+			if p == no || strings.HasPrefix(p, no+"/") && no != "/etc" {
+				return fmt.Errorf("a volume cannot be at %s", p)
+			}
+		}
+		if seen[p] {
+			return fmt.Errorf("two volumes are at %s", p)
+		}
+		seen[p] = true
+	}
+	return nil
+}
+
 // Replica is one container of an app on one server.
 type Replica struct {
 	ID      string
@@ -134,6 +217,9 @@ type Replica struct {
 	Version string
 	Spec    Spec
 	Created time.Time
+	Task    bool   `json:",omitempty"` // runs once
+	Volume  string `json:",omitempty"` // ID, if the app has volumes
+	Users   int    `json:",omitempty"` // of the volumes
 }
 
 func (r Replica) AppKey() string { return r.Project + "/" + r.App }
@@ -153,6 +239,8 @@ type ReplicaState struct {
 	Worked   bool   // it was ready at some time
 	Restarts int    `json:",omitempty"`
 	Message  string `json:",omitempty"` // what it waits for or why it does not run
+	Done     bool   `json:",omitempty"` // a task has ended
+	Code     int    `json:",omitempty"` // of a task, 0 if it worked
 }
 
 // AppState is what the control plane remembers about an app's updates.
@@ -160,6 +248,11 @@ type AppState struct {
 	Working *Spec  `json:",omitempty"` // last one that all replicas ran with
 	Failed  string `json:",omitempty"` // version that did not work
 	Message string `json:",omitempty"`
+	// For tasks: the latest runs first, until when the schedule was followed,
+	// and whether someone asked for a run.
+	Runs  []Run     `json:",omitempty"`
+	Due   time.Time `json:",omitzero"`
+	Start bool      `json:",omitempty"`
 }
 
 // Endpoint tells the servers where a container is.
@@ -176,6 +269,7 @@ type AppStatus struct {
 	App
 	State    AppState
 	Routes   []DomainStatus  `json:",omitempty"` // state of its domains
+	Next     time.Time       `json:",omitzero"`  // run of a task
 	Replicas []ReplicaStatus `json:"Containers"`
 }
 

@@ -415,9 +415,9 @@ func noProject(name string) error {
 }
 
 func (s *Server) removeProject(ctx context.Context, by actor, name string) error {
-	empty := absent(keyApps + name + "/").WithPrefix()
+	empty, clear := absent(keyApps+name+"/").WithPrefix(), absent(keyVolumes+name+"/").WithPrefix()
 	ok, err := s.change(ctx, garden.Change{By: by.name, Action: "remove project", Project: name},
-		[]clientv3.Cmp{present(keyProjects + name), empty},
+		[]clientv3.Cmp{present(keyProjects + name), empty, clear},
 		clientv3.OpDelete(keyProjects+name), clientv3.OpDelete(keyMachines+name+"/", clientv3.WithPrefix()),
 		clientv3.OpDelete(keySecrets+name+"/", clientv3.WithPrefix()), clientv3.OpDelete(keyRegistries+name+"/", clientv3.WithPrefix()))
 	if err != nil || ok {
@@ -426,7 +426,7 @@ func (s *Server) removeProject(ctx context.Context, by actor, name string) error
 	if err := s.get(ctx, keyProjects+name, &garden.Project{}); errors.Is(err, errNotFound) {
 		return noProject(name)
 	}
-	return failure{409, "the project still has apps. Delete them first"}
+	return failure{409, "the project still has apps or volumes. Delete them first, see: homegrown apps, and: homegrown volume list --project " + name}
 }
 
 // setMember gives a user a role in a project. An empty role takes it away.

@@ -19,6 +19,7 @@ const (
 	keyApps     = "/apps/" // project/name
 	keyStates   = "/appstates/"
 	keyReplicas = "/replicas/"
+	keyVolumes  = "/volumes/" // project/app
 	// keyPlan changes with every change by the scheduler. Two servers that
 	// both think they lead can therefore not both act on the same state.
 	keyPlan = "/plan"
@@ -38,6 +39,7 @@ func (s *Server) apps(ctx context.Context) (apps, error) {
 		clientv3.OpGet(keyStates, clientv3.WithPrefix()),
 		clientv3.OpGet(keyReplicas, clientv3.WithPrefix()),
 		clientv3.OpGet(keyPlan),
+		clientv3.OpGet(keyVolumes, clientv3.WithPrefix()),
 	).Commit()
 	if err != nil {
 		return a, err
@@ -67,11 +69,18 @@ func (s *Server) apps(ctx context.Context) (apps, error) {
 	for _, kv := range kvs(3) {
 		a.revision = kv.ModRevision
 	}
+	for _, kv := range kvs(4) {
+		var v garden.Volume
+		if err := json.Unmarshal(kv.Value, &v); err != nil {
+			return a, err
+		}
+		a.Volumes = append(a.Volumes, v)
+	}
 	return a, nil
 }
 
-// maxChanges keeps a transaction within etcd's limit of 128 operations.
-const maxChanges = 100
+// maxChanges keeps a transaction within etcd's limits.
+const maxChanges = 500
 
 // scheduleApps starts and removes containers.
 func (s *Server) scheduleApps(ctx context.Context, st garden.Status) error {
@@ -81,6 +90,9 @@ func (s *Server) scheduleApps(ctx context.Context, st garden.Status) error {
 	}
 	p := schedule(st, a, time.Now().UTC())
 	var ops []clientv3.Op
+	for _, v := range p.volumes { // before the containers that use them
+		ops = append(ops, put(keyVolumes+v.AppKey(), v))
+	}
 	for _, id := range p.remove {
 		ops = append(ops, clientv3.OpDelete(keyReplicas+id))
 	}
@@ -126,6 +138,11 @@ func containers(v *garden.View, st garden.Status, a apps, id int) {
 	for _, n := range st.Nodes {
 		for _, r := range n.Report.Replicas {
 			ready[r.ID] = n.Alive && r.Ready
+		}
+	}
+	for _, o := range a.Volumes {
+		if o.Node == id {
+			v.Volumes = append(v.Volumes, o)
 		}
 	}
 	for _, r := range a.Replicas {
@@ -184,6 +201,9 @@ func (s *Server) appStatus(ctx context.Context, by actor) ([]garden.AppStatus, e
 				v.State.Working = &w
 			}
 		}
+		if p, err := garden.ParseSchedule(app.Schedule); app.Task() && err == nil && p != nil {
+			v.Next = p.Next(time.Now())
+		}
 		for _, d := range app.Domains {
 			v.Routes = append(v.Routes, domainStatus(st, d))
 		}
@@ -194,6 +214,9 @@ func (s *Server) appStatus(ctx context.Context, by actor) ([]garden.AppStatus, e
 			c := states[r.ID]
 			if c.ID == "" {
 				c.Message = "starting"
+			}
+			if c.Done && c.Code == 0 {
+				c.Message = "finished"
 			}
 			v.Replicas = append(v.Replicas, garden.ReplicaStatus{
 				ID: r.ID, Node: names[r.Node], Address: r.Address(st.Settings.Range),

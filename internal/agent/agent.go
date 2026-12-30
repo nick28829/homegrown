@@ -37,6 +37,7 @@ const (
 	dirEtcd       = "etcd"
 	dirContainers = "containers"
 	dirCerts      = "certificates"
+	dirVolumes    = "volumes"
 )
 
 const reportEvery = 3 * time.Second
@@ -116,6 +117,7 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	defer closeAPI()
 	a.work = workload.New(cfg.Host.Runtime, a.id.ID, a.file(dirContainers), workload.Delays{})
+	a.work.Volumes = a.file(dirVolumes)
 	a.work.Set(a.view)
 	go a.work.Run(ctx)
 	a.gate = gateway.New(gateway.Config{
@@ -289,7 +291,7 @@ func (a *Agent) report(ctx context.Context) {
 		Version: a.cfg.Version, OS: system.OSRelease("PRETTY_NAME"), Kernel: system.Kernel(),
 		BootID: a.cfg.Host.BootID(), RebootRequired: a.cfg.Host.RebootRequired(),
 		SlowDisk: system.SlowDisk(a.cfg.Dir), ControlReady: ready, Paths: a.net.Status(),
-		Arch: runtime.GOARCH, MemoryMB: system.MemoryMB(),
+		Arch: runtime.GOARCH, MemoryMB: system.MemoryMB(), DiskFreeMB: system.DiskFreeMB(a.cfg.Dir),
 	}
 	r.Replicas, r.Runtime = a.work.Report()
 	r.Gateway = a.gate.Report()
@@ -337,6 +339,7 @@ func (a *Agent) apply(v garden.View) {
 	}
 	a.view, a.current = v, true
 	a.work.Set(v)
+	a.work.KeepVolumes(v.Volumes)
 	a.gate.Set(v, true)
 	self, _ := v.Node(a.id.ID)
 	if err := a.net.SetPeers(self.Public, v.Peers()); err != nil {

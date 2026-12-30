@@ -97,6 +97,7 @@ func Start(cfg Config) (*Server, error) {
 	// not cause an election.
 	c.TickMs, c.ElectionMs = 500, 5000
 	c.MaxLearners = 5
+	c.MaxTxnOps = 2 * maxChanges
 	c.AutoCompactionMode, c.AutoCompactionRetention = "periodic", "1h"
 	c.LogLevel = "error"
 	z := zap.NewProductionConfig()

@@ -42,6 +42,7 @@ type Report struct {
 	Paths          map[int]network.Status
 	Arch           string // as Go calls it
 	MemoryMB       int
+	DiskFreeMB     int            `json:",omitempty"` // where images and volumes are
 	Runtime        string         `json:",omitempty"` // why this server cannot run containers
 	Replicas       []ReplicaState `json:",omitempty"`
 	Gateway        *GatewayState  `json:",omitempty"` // if it is one
@@ -82,6 +83,7 @@ type View struct {
 	// by SecretKey and by project/host.
 	Secrets    map[string]string   `json:",omitempty"`
 	Registries map[string]Registry `json:",omitempty"`
+	Volumes    []Volume            `json:",omitempty"` // on this server
 }
 
 // Reboot is the permission of one server to restart.

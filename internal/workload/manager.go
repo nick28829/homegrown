@@ -29,7 +29,14 @@ type Container struct {
 	Gateway netip.Addr // the server itself, which also answers DNS queries
 	Dir     string     // for its files on the server
 	Log     string
-	Env     []string // all variables, sorted
+	Env     []string          // all variables, sorted
+	Volumes map[string]string // directories on the server, by path in the container
+}
+
+// Exit says how a container ended. The code is -1 if nobody knows it.
+type Exit struct {
+	Code int
+	Text string
 }
 
 // Runtime does the work on the server. Tests replace it.
@@ -44,9 +51,11 @@ type Runtime interface {
 	Running(ctx context.Context, id string) (bool, error)
 	// Start replaces what an earlier container with this ID left behind.
 	Start(ctx context.Context, c Container) error
-	// Wait returns why the container ended. An error means that it may still
+	// Wait returns how the container ended. An error means that it may still
 	// be running.
-	Wait(ctx context.Context, id string) (string, error)
+	Wait(ctx context.Context, id string) (Exit, error)
+	// Disk returns how many bytes the container has written outside volumes.
+	Disk(ctx context.Context, id string) (int64, error)
 	// Remove asks the container to stop and ends it after the grace period.
 	Remove(ctx context.Context, id string, grace time.Duration) error
 	// Clean deletes images that are not in use.
@@ -60,6 +69,7 @@ const (
 	maxLog     = 10 << 20
 	cleanEvery = 24 * time.Hour
 	fetchLimit = 15 * time.Minute
+	maxDisk    = 10 << 30 // for a container without its volumes
 )
 
 // Delays are shorter in tests.
@@ -70,6 +80,8 @@ type Delays struct {
 func (d Delays) seconds(n int) time.Duration { return time.Duration(n) * d.Unit }
 
 type Manager struct {
+	Volumes string // directory for data that outlives containers
+
 	run    Runtime
 	node   int
 	dir    string
@@ -230,13 +242,17 @@ func (m *Manager) start(ctx context.Context, r garden.Replica) {
 		m: m, cancel: cancel,
 		c: Container{
 			Replica: r, Address: r.Address(m.garden), Gateway: netip.AddrFrom4(gateway),
-			Dir: dir, Log: filepath.Join(dir, "log"),
+			Dir: dir, Log: filepath.Join(dir, "log"), Volumes: m.volumesOf(r),
 		},
 		state: garden.ReplicaState{ID: r.ID, Slot: r.Slot, Message: "starting"},
 	}
 	m.active[r.ID] = w
 	go func() {
-		w.keepRunning(own)
+		if r.Task {
+			w.runOnce(own)
+		} else {
+			w.keepRunning(own)
+		}
 		if ctx.Err() == nil {
 			w.remove(ctx, true)
 		}
@@ -388,27 +404,42 @@ func (w *worker) once(ctx context.Context) (string, error) {
 		return "", err
 	}
 	if !running {
-		c := w.c
-		var login *garden.Registry
-		if c.Env, login, err = w.m.confidential(c.Replica); err != nil {
+		if err := w.launch(ctx, nil); err != nil {
 			return "", err
-		}
-		w.message("fetching the image")
-		fetch, cancel := context.WithTimeout(ctx, fetchLimit)
-		err := run.Fetch(fetch, c.Spec.Pinned, login)
-		cancel()
-		if err != nil {
-			return "", fmt.Errorf("the image cannot be fetched: %w", err)
-		}
-		if err := os.MkdirAll(w.c.Dir, 0o755); err != nil {
-			return "", err
-		}
-		w.message("starting")
-		if err := run.Start(ctx, c); err != nil {
-			return "", fmt.Errorf("it cannot start: %w", err)
 		}
 	}
 	return w.watch(ctx)
+}
+
+// launch starts the container. The function runs right before.
+func (w *worker) launch(ctx context.Context, before func() error) error {
+	run := w.m.run
+	c := w.c
+	env, login, err := w.m.confidential(c.Replica)
+	if err != nil {
+		return err
+	}
+	c.Env = env
+	w.message("fetching the image")
+	fetch, cancel := context.WithTimeout(ctx, fetchLimit)
+	err = run.Fetch(fetch, c.Spec.Pinned, login)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("the image cannot be fetched: %w", err)
+	}
+	if err := os.MkdirAll(w.c.Dir, 0o755); err != nil {
+		return err
+	}
+	w.message("starting")
+	if before != nil {
+		if err := before(); err != nil {
+			return err
+		}
+	}
+	if err := run.Start(ctx, c); err != nil {
+		return fmt.Errorf("it cannot start: %w", err)
+	}
+	return nil
 }
 
 // watch checks a running container until it ends or must be restarted.
@@ -422,9 +453,10 @@ func (w *worker) watch(ctx context.Context) (string, error) {
 	}
 	ended := make(chan result, 1)
 	go func() {
-		why, err := w.m.run.Wait(ctx, w.c.ID)
-		ended <- result{why, err}
+		e, err := w.m.run.Wait(ctx, w.c.ID)
+		ended <- result{e.Text, err}
 	}()
+	measured := time.Now()
 	began, lastGood := time.Now(), time.Time{}
 	failures := 0
 	next := time.After(d.Unit)
@@ -441,6 +473,12 @@ func (w *worker) watch(ctx context.Context) (string, error) {
 		}
 		if err := rotate(w.c.Log); err != nil {
 			log.Printf("container %s: %v", w.c.ID, err)
+		}
+		if time.Since(measured) > d.seconds(60) {
+			measured = time.Now()
+			if n, err := w.m.run.Disk(ctx, w.c.ID); err == nil && n > maxDisk {
+				return tooMuch, w.m.run.Remove(ctx, w.c.ID, stopGrace)
+			}
 		}
 		var err error
 		if w.c.Spec.Port != 0 {

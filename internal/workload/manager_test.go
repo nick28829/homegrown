@@ -196,3 +196,88 @@ func TestSecretsAndLogins(t *testing.T) {
 		t.Errorf("login: %v", login)
 	}
 }
+
+func TestTaskRunsOnce(t *testing.T) {
+	m, r, stop := newTest(t)
+	set := func(m *Manager, ids ...string) {
+		v := garden.View{Settings: garden.Settings{Range: private}}
+		for i, id := range ids {
+			c := replica(id, 10+i)
+			c.Task, c.Spec.Port, c.Spec.Timeout, c.Spec.Image = true, 0, 60, id
+			v.Replicas = append(v.Replicas, c)
+		}
+		m.Set(v)
+	}
+	state := func(m *Manager, i int) garden.ReplicaState {
+		all, _ := m.Report()
+		if len(all) <= i {
+			return garden.ReplicaState{}
+		}
+		return all[i]
+	}
+	set(m, "good", "broken")
+	until(t, "both run", func() bool { return state(m, 0).Message == "running" && state(m, 1).Message == "running" })
+
+	// The agent restarts in the middle, and once more after the end.
+	for i := range 2 {
+		stop()
+		m, _, stop = startTest(t, r, m.dir)
+		set(m, "good", "broken")
+		until(t, "both ended", func() bool { return state(m, 0).Done && state(m, 1).Done })
+		if a, b := state(m, 0), state(m, 1); a.Code != 0 || b.Code != 1 || !strings.Contains(b.Message, "code 1. Its last output was: hello") {
+			t.Errorf("%d: %+v %+v", i, a, b)
+		}
+	}
+	if n := r.started.Load(); n != 2 {
+		t.Errorf("%d starts of two tasks", n)
+	}
+	if b, err := m.Logs("good", 100); err != nil || string(b) != "hello\n" {
+		t.Errorf("logs after the end: %q %v", b, err)
+	}
+	set(m)
+	until(t, "nothing is left", ready(m, 0))
+	stop()
+}
+
+func TestTaskTakesTooLong(t *testing.T) {
+	m, _, stop := newTest(t)
+	defer stop()
+	c := replica("slow", 10)
+	c.Task, c.Spec.Port, c.Spec.Timeout = true, 0, 1 // 60 units of 5 ms, and it needs 3 s
+	m.Set(garden.View{Settings: garden.Settings{Range: private}, Replicas: []garden.Replica{c}})
+	until(t, "it was stopped", func() bool {
+		all, _ := m.Report()
+		return len(all) == 1 && all[0].Done && all[0].Code == -1 && strings.Contains(all[0].Message, "longer than 1 minutes")
+	})
+}
+
+func TestDeletedVolumes(t *testing.T) {
+	m := New(nil, 1, t.TempDir(), Delays{})
+	m.Volumes = t.TempDir()
+	for _, id := range []string{"a", "b"} {
+		if err := os.MkdirAll(m.Volumes+"/"+id+"/data", 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	names := func() string {
+		all, _ := os.ReadDir(m.Volumes)
+		var s []string
+		for _, e := range all {
+			s = append(s, e.Name())
+		}
+		return strings.Join(s, " ")
+	}
+	now := time.Unix(1000000, 0)
+	keep := []garden.Volume{{ID: "a"}}
+	for _, tc := range []struct {
+		after time.Duration
+		want  string
+	}{{0, "a deleted-1000000-b"}, {6 * 24 * time.Hour, "a deleted-1000000-b"}, {8 * 24 * time.Hour, "a"}} {
+		if err := m.keepVolumes(keep, now.Add(tc.after)); err != nil {
+			t.Fatal(err)
+		}
+		if got := names(); got != tc.want {
+			t.Errorf("after %v: %s, want %s", tc.after, got, tc.want)
+		}
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -201,4 +202,14 @@ func CheckRange(garden netip.Prefix, skip string) error {
 		}
 	}
 	return nil
+}
+
+// DiskFreeMB returns the space that is left where a directory is, or 0 if
+// that is unknown.
+func DiskFreeMB(dir string) int {
+	var st syscall.Statfs_t
+	if syscall.Statfs(dir, &st) != nil {
+		return 0
+	}
+	return int(st.Bavail * uint64(st.Bsize) >> 20) //nolint:gosec // fits
 }

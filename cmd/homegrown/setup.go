@@ -171,7 +171,7 @@ func (c *cli) reset(ctx context.Context, args []string) error {
 		return errors.New("this server is not part of a garden")
 	}
 	if !*yes {
-		_ = c.print("This deletes the garden's keys and data from this server. Other servers are not changed.\nTo remove it from the garden as well, run on another server: homegrown remove\nType \"reset\" to continue: ")
+		_ = c.print("This deletes the garden's keys and data from this server, including the volumes of its apps. Other servers are not changed.\nTo remove it from the garden as well, run on another server: homegrown remove\nType \"reset\" to continue: ")
 		answer, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 		if strings.TrimSpace(answer) != "reset" {
 			return errors.New("nothing was changed")

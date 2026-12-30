@@ -360,6 +360,15 @@ func (s *Server) removeNode(ctx context.Context, by actor, name string) error {
 	if n.Voter && !majorityWithout(st, n.ID) {
 		return failure{409, "removing this server now would stop the control plane, because too few of the others are connected"}
 	}
+	volumes, err := list[garden.Volume](ctx, s, keyVolumes)
+	if err != nil {
+		return err
+	}
+	for _, v := range volumes {
+		if v.Node == n.ID {
+			return failure{409, fmt.Sprintf("%s has the volumes of %s in the project %s, and nobody else has that data. Delete the app and its volumes first, see: homegrown volume", name, v.App, v.Project)}
+		}
+	}
 	// Only the entry is deleted here, in one step. The controller then takes
 	// the server's vote away. If the server is the leader, it hands over when
 	// it learns that it was removed.

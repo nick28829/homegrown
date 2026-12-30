@@ -54,17 +54,41 @@ func (f Fake) Running(_ context.Context, id string) (bool, error) {
 }
 
 func (f Fake) Start(_ context.Context, c Container) error {
+	if c.Task { // runs for some seconds, and fails if the image says so
+		code := 0
+		if strings.Contains(c.Spec.Image, "broken") {
+			code = 1
+		}
+		if err := os.WriteFile(f.end(c.ID), fmt.Appendf(nil, "%d %d", time.Now().Add(3*time.Second).UnixNano(), code), 0o600); err != nil {
+			return err
+		}
+	}
+	for path, dir := range c.Volumes {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(dir, c.ID), []byte(path), 0o600); err != nil {
+			return err
+		}
+	}
 	return errors.Join(os.WriteFile(c.Log, []byte(strings.Join(c.Env, "\n")+"\n"), 0o600), os.WriteFile(f.file(c.ID), []byte(f.BootID()), 0o600))
 }
 
-func (f Fake) Wait(ctx context.Context, id string) (string, error) {
+func (f Fake) Wait(ctx context.Context, id string) (Exit, error) {
 	for {
+		var at int64
+		var code int
+		if b, err := os.ReadFile(f.end(id)); err == nil {
+			if _, err := fmt.Sscan(string(b), &at, &code); err == nil && time.Now().UnixNano() > at {
+				return Exit{code, fmt.Sprintf("it ended with code %d", code)}, nil
+			}
+		}
 		if ok, _ := f.Running(ctx, id); !ok {
-			return "it ended", nil
+			return Exit{-1, "it ended"}, nil
 		}
 		pause(ctx, 200*time.Millisecond)
 		if ctx.Err() != nil {
-			return "", ctx.Err()
+			return Exit{}, ctx.Err()
 		}
 	}
 }
@@ -115,11 +139,17 @@ func (f Fake) Remove(_ context.Context, id string, _ time.Duration) error {
 		delete(answering.all, id)
 	}
 	answering.Unlock()
+	_ = os.Remove(f.end(id))
 	if err := os.Remove(f.file(id)); !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return nil
 }
+
+// end is the file that says when a task ends.
+func (f Fake) end(id string) string { return filepath.Clean(f.Dir) + "-end-" + id }
+
+func (f Fake) Disk(context.Context, string) (int64, error) { return 0, nil }
 
 func (f Fake) Clean(context.Context, []string) error { return nil }
 

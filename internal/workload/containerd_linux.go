@@ -19,6 +19,7 @@ import (
 	"github.com/containerd/containerd/v2/contrib/seccomp"
 	"github.com/containerd/containerd/v2/core/containers"
 	"github.com/containerd/containerd/v2/core/images"
+	"github.com/containerd/containerd/v2/core/mount"
 	host "github.com/containerd/containerd/v2/pkg/apparmor"
 	"github.com/containerd/containerd/v2/pkg/cio"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
@@ -156,7 +157,19 @@ func (r *runtime) Start(ctx context.Context, c Container) error {
 		"resolv.conf": fmt.Sprintf("nameserver %v\nsearch %s\n", c.Gateway, Domain),
 		"hosts":       fmt.Sprintf("127.0.0.1 localhost\n%v %s\n", c.Address, c.App),
 	}
+	number := c.Slot
+	if c.Users != 0 { // files in volumes keep their owners
+		number = c.Users
+	}
+	first := uint32(firstUser + number*usersPerSlot) //nolint:gosec // both are small
 	var mounts []specs.Mount
+	for path, dir := range c.Volumes {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+		mounts = append(mounts, specs.Mount{Destination: path, Type: "bind", Source: dir, Options: []string{"rbind", "rw", "nosuid", "nodev"}})
+	}
+	slices.SortFunc(mounts, func(a, b specs.Mount) int { return strings.Compare(a.Destination, b.Destination) })
 	for name, text := range files {
 		file := filepath.Join(c.Dir, name)
 		if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
@@ -169,7 +182,7 @@ func (r *runtime) Start(ctx context.Context, c Container) error {
 			Destination: "/etc/" + name, Type: "bind", Source: file, Options: []string{"rbind", "ro", "nosuid", "nodev", "noexec"},
 		})
 	}
-	users := []specs.LinuxIDMapping{{ContainerID: 0, HostID: uint32(firstUser + c.Slot*usersPerSlot), Size: usersPerSlot}}
+	users := []specs.LinuxIDMapping{{ContainerID: 0, HostID: first, Size: usersPerSlot}}
 	memory := uint64(c.Spec.MemoryMB) << 20
 	image := oci.WithImageConfig(img)
 	if len(c.Spec.Command) > 0 {
@@ -180,7 +193,7 @@ func (r *runtime) Start(ctx context.Context, c Container) error {
 		oci.WithUserNamespace(users, users),
 		oci.WithCapabilities(capabilities), oci.WithNoNewPrivileges,
 		oci.WithMemoryLimit(memory), oci.WithMemorySwap(int64(memory)), oci.WithPidsLimit(4096),
-		lowPorts,
+		lowPorts, r.ownVolumes(c, first),
 		seccomp.WithDefaultProfile(), // depends on the capabilities
 	}
 	if c.Spec.CPU > 0 {
@@ -232,6 +245,69 @@ func somePath(ctx context.Context, c oci.Client, k *containers.Container, s *oci
 	return oci.WithDefaultPathEnv(ctx, c, k, s)
 }
 
+// ownVolumes gives a new volume the owner and the mode of the directory that it
+// covers in the image, as Docker does. Without one, it belongs to the user
+// that the image runs as.
+func (r *runtime) ownVolumes(c Container, first uint32) oci.SpecOpts {
+	return func(ctx context.Context, _ oci.Client, k *containers.Container, s *oci.Spec) error {
+		fresh := map[string]string{}
+		for path, dir := range c.Volumes {
+			i, err := os.Stat(dir)
+			if err != nil {
+				return err
+			}
+			if st, ok := i.Sys().(*syscall.Stat_t); ok && st.Uid == 0 {
+				fresh[path] = dir
+			}
+		}
+		if len(fresh) == 0 {
+			return nil
+		}
+		mounts, err := r.client.SnapshotService(snapshotter).Mounts(ctx, k.SnapshotKey)
+		if err != nil {
+			return err
+		}
+		return mount.WithTempMount(ctx, mounts, func(at string) error {
+			image, err := os.OpenRoot(at) // links in the image cannot lead out of it
+			if err != nil {
+				return err
+			}
+			defer func() { _ = image.Close() }()
+			for path, dir := range fresh {
+				u, mode := s.Process.User, os.FileMode(0o755)
+				uid, gid := first+u.UID, first+u.GID
+				if i, err := image.Stat(strings.TrimPrefix(path, "/")); err == nil && i.IsDir() {
+					if st, ok := i.Sys().(*syscall.Stat_t); ok {
+						mode, uid, gid = i.Mode()&(os.ModePerm|os.ModeSticky), inRange(st.Uid, first), inRange(st.Gid, first)
+					}
+				}
+				if err := os.Chmod(dir, mode); err != nil { // despite the umask
+					return err
+				}
+				// This comes last, because it marks the volume as prepared.
+				if err := os.Chown(dir, int(uid), int(gid)); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}
+}
+
+// inRange returns the user on the server for a file of an image, which may
+// have been changed to the container's range already.
+func inRange(id, first uint32) uint32 {
+	if id < usersPerSlot {
+		return first + id
+	}
+	return id
+}
+
+func (r *runtime) Disk(ctx context.Context, id string) (int64, error) {
+	u, err := r.client.SnapshotService(snapshotter).Usage(space(ctx), id)
+	return u.Size, err
+}
+
 // lowPorts lets apps use port 80 without being root. The port only exists in
 // the container's own network.
 func lowPorts(_ context.Context, _ oci.Client, _ *containers.Container, s *oci.Spec) error {
@@ -242,28 +318,28 @@ func lowPorts(_ context.Context, _ oci.Client, _ *containers.Container, s *oci.S
 	return nil
 }
 
-func (r *runtime) Wait(ctx context.Context, id string) (string, error) {
+func (r *runtime) Wait(ctx context.Context, id string) (Exit, error) {
 	ctx = space(ctx)
 	t, err := r.task(ctx, id)
 	if err != nil {
-		return "", err
+		return Exit{}, err
 	}
 	if t == nil {
-		return "it ended", nil
+		return Exit{-1, "it was interrupted, maybe by a restart of the server"}, nil
 	}
 	ended, err := t.Wait(ctx)
 	if err != nil {
-		return "", err
+		return Exit{}, err
 	}
 	s := <-ended
 	if s.Error() != nil {
-		return "", s.Error()
+		return Exit{}, s.Error()
 	}
 	switch code := s.ExitCode(); code {
 	case 137:
-		return "it was killed, maybe because it used more memory than allowed", nil
+		return Exit{137, "it was killed, maybe because it used more memory than allowed"}, nil
 	default:
-		return fmt.Sprintf("it ended with code %d", code), nil
+		return Exit{int(code), fmt.Sprintf("it ended with code %d", code)}, nil
 	}
 }
 

@@ -179,6 +179,15 @@ func (s *Server) routes() []route {
 		{"DELETE /api/v1/projects/{project}/apps/{name}", develop, func(r *http.Request, by actor) (any, error) {
 			return nil, s.deleteApp(r.Context(), by, r.PathValue("project"), r.PathValue("name"))
 		}},
+		{"POST /api/v1/projects/{project}/apps/{name}/run", develop, func(r *http.Request, by actor) (any, error) {
+			return nil, s.startTask(r.Context(), by, r.PathValue("project"), r.PathValue("name"))
+		}},
+		{"GET /api/v1/projects/{project}/volumes", viewer, func(r *http.Request, _ actor) (any, error) {
+			return s.volumes(r.Context(), r.PathValue("project"))
+		}},
+		{"DELETE /api/v1/projects/{project}/volumes/{name}", develop, func(r *http.Request, by actor) (any, error) {
+			return nil, s.removeVolumes(r.Context(), by, r.PathValue("project"), r.PathValue("name"))
+		}},
 		// The path has no project, so this checks the role itself.
 		{"GET /api/v1/containers/{id}/logs", signedIn, func(r *http.Request, by actor) (any, error) {
 			c, err := s.replica(r.Context(), r.PathValue("id"))
