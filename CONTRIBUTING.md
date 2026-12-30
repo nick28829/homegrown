@@ -9,10 +9,15 @@ make setup
 | Command | What it does |
 |---|---|
 | `make build` | Builds `bin/homegrown` |
+| `make ui` | Builds the web interface into `ui/dist/`, which `make build` then includes. Everything else works without it |
 | `make test` | Runs the unit tests |
 | `make lint` | Checks Go code, shell scripts and workflows |
-| `make -C test/faults test` | Runs the real binary on simulated servers and lets them fail. Needs Docker, takes about 4 minutes |
+| `make -C test/faults test` | Runs the real binary on simulated servers and lets them fail. Needs Docker, takes about 6 minutes |
 | `make snapshot` | Builds the release packages into `dist/` without publishing |
+
+### Web interface
+
+Vite shows changes at once. Run `go run ./cmd/homegrown ui --port 7480` on a computer that is signed in to a garden, and in `ui/` run `npm ci` and `npm run dev`. Open Vite's address with the `#local=…` part that the first command printed.
 
 ## Commits
 

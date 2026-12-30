@@ -1,6 +1,6 @@
 # Homegrown: architecture and roadmap
 
-Status: draft for review, 2026-12-26
+Status: M1 and M2 are built except for the open points in section 11, 2026-12-30
 
 Homegrown turns servers you already have (cloud VMs, rack servers, Raspberry Pis) into one private cloud. You install one package per server, and the servers form a **garden**. You then create containers, databases, buckets and functions through a UI, a CLI or OpenTofu, without choosing or maintaining the machines behind them.
 
@@ -114,7 +114,7 @@ You pick one or more gateways and point a DNS record at them, for example `*.clo
 
 - **Certificates** are stored in the control plane, and only gateways can read them. Each gateway keeps a copy, so sites stay online without the control plane.
 - **Several gateways** need a DNS record for each of them. Browsers then use another one when a gateway fails, but some other programs do not.
-- **Domains** belong to one app at a time. The garden itself can have one too, where people sign in and later use the UI.
+- **Domains** belong to one app at a time. The garden itself can have one too, where people sign in and use the UI.
 - **v1 limit:** only HTTP and HTTPS, and no wildcard certificates, which would need access to the DNS provider.
 
 ### Updates
@@ -279,7 +279,7 @@ Projects separate teams that broadly trust each other. v1 is **not** meant for r
 
 ## 10. OpenTofu
 
-The provider also works with Terraform. It lives in its own repository, as the public registries expect.
+The provider also works with Terraform. It lives in [its own repository](https://github.com/nick28829/terraform-provider-homegrown), as the public registries expect. It manages apps, secrets, registries, projects and gateways. The databases in this example follow with M4:
 
 ```hcl
 resource "homegrown_postgres" "main" {
@@ -290,20 +290,20 @@ resource "homegrown_postgres" "main" {
   durability = "ha"
 }
 
-resource "homegrown_container" "web" {
+resource "homegrown_app" "web" {
   project  = "shop"
   name     = "web"
   image    = "ghcr.io/acme/shop:1.4.2"
   replicas = 2
-  domain   = "shop.example.com"
+  domains  = ["shop.example.com"]
 
-  env = {
+  secrets = {
     DATABASE_URL = homegrown_postgres.main.connection_secret
   }
 }
 ```
 
-`connection_secret` is a reference, so the password itself does not end up in the OpenTofu state file. Resources managed by OpenTofu are marked in the UI, which warns before a manual edit.
+`connection_secret` is a reference, so the password itself does not end up in the OpenTofu state file. The UI should later mark resources that OpenTofu manages, and warn before a manual edit.
 
 ## 11. Roadmap
 
@@ -318,20 +318,19 @@ Each milestone ends with something usable.
 *Done when* a 3-server garden survives losing any server and reboots itself safely for updates.
 *Reached on 2026-12-26* with two cloud VMs and a server at home, and in the [fault tests](../test/faults/scenarios.go). Still missing:
 - a signed apt repository and the install script
-- renewing certificates and keys. Certificates last 20 years for now.
-- recovery when most voting servers are lost for good
 - a check on a real Raspberry Pi
+- encrypting the garden's own keys in etcd. Secrets of apps are encrypted there, the keys of certificates are not.
 
 **M2: Containers.** Scheduler, HTTPS, projects and roles, UI and OpenTofu provider. **First public alpha.**
 *Done when* someone outside the project deploys an app from the docs alone.
 *Containers work since 2026-12-28:* scheduling, updates with automatic undo, private networks and names per project, and moving before a server restarts.
 *HTTPS, projects and roles work since 2026-12-28:* gateways with shared certificates, users, machine tokens, an audit log, and commands from any computer. Certificates were only tested with Let's Encrypt's test server so far. Still to do:
-- UI and OpenTofu provider
-- second factor for people
-- gateways that accept connections while the agent restarts, which now takes about a second
-- volumes, secrets, private registries, scheduled tasks and gVisor
-- looking up names while the agent restarts, which now fails for a moment
-- limits for the disk space of containers
+- a real certificate from Let's Encrypt
+- private registries on real servers, which only have unit tests so far
+- gVisor. Debian and Ubuntu package it, but in versions from 2024 and 2023, which is too old for a security boundary. The alternative is Google's package source on every server.
+- marking resources in the UI that OpenTofu manages
+
+*Since 2026-12-30:* the UI, the OpenTofu provider, second factors, volumes, secrets, private registries, scheduled tasks, disk limits, and restarts of the agent without lost connections.
 
 **M3: Object storage.** Gateway, RustFS driver and the replication framework.
 *Done when* one server can be lost with no failed reads, and growth from 1 to 3 servers is automatic.
@@ -351,7 +350,6 @@ Each milestone ends with something usable.
 
 ```text
 cmd/homegrown/       the single binary: agent, control plane, CLI
-api/                 API definitions and generated clients
 internal/agent/      runtime, network, OS updates
 internal/control/    API server, scheduler, controllers
 internal/services/   container, bucket, postgres and function drivers

@@ -3,7 +3,7 @@
 Homegrown turns servers you already have (cloud VMs, rack servers, Raspberry Pis) into one private cloud that runs containers, databases, object storage and functions.
 
 > [!WARNING]
-> Homegrown is at an early stage. Servers can form a garden, run containers and serve them over HTTPS, but there is no storage for them, no web interface and no release yet. Only use it on servers without other workloads.
+> Homegrown is at an early stage. There is no release yet, volumes have no backup, and managed databases and object storage do not exist yet. Only use it on servers without other workloads, and keep copies of your data elsewhere.
 
 ## What works
 
@@ -12,7 +12,9 @@ Homegrown turns servers you already have (cloud VMs, rack servers, Raspberry Pis
 - Security updates install by themselves, and servers restart one at a time.
 - Containers spread across servers, move when a server fails or restarts, and find each other by name within a project. An update that does not work is undone.
 - Apps get HTTPS under their own domain, through one or more servers that you choose as gateways.
-- People sign in from any computer and have a role in each project. CI uses tokens that expire. An audit log shows who changed what.
+- Apps can keep data in volumes, get passwords from encrypted secrets, use private images, and run as scheduled tasks.
+- A web interface, a command line and an [OpenTofu provider](https://github.com/nick28829/terraform-provider-homegrown) do the same things.
+- People sign in from any computer, with a second factor if they like, and have a role in each project. CI uses tokens that expire. An audit log shows who changed what.
 
 ## Try it
 
@@ -37,6 +39,39 @@ sudo homegrown deploy web --image nginx:alpine --port 80 --health / --replicas 2
 ```
 
 `sudo homegrown apps` shows the containers. Others in the same project reach the app at `http://web`.
+
+### Open the web interface
+
+It needs no domain. Run this on your own computer, once you are signed in there as described under [Work with others](#work-with-others):
+
+```bash
+homegrown ui
+```
+
+Once the garden has a gateway, `sudo homegrown domain garden.example.com` makes it reachable there as well.
+
+### Keep data and passwords
+
+`secret set` asks for the value, or reads it from another program:
+
+```bash
+sudo homegrown secret set db-password
+```
+
+```bash
+sudo homegrown deploy db --image postgres:18 --port 5432 --volume data=/var/lib/postgresql --secret POSTGRES_PASSWORD=db-password
+```
+
+> [!CAUTION]
+> A volume is on one server and has no backup yet. If that server is lost, so is the data.
+
+A task runs and ends by itself. The times are in UTC:
+
+```bash
+sudo homegrown deploy report --image ghcr.io/acme/report:1 --schedule "30 2 * * *"
+```
+
+For private images, sign in once per project with `homegrown registry login ghcr.io --user NAME`.
 
 ### Serve it on the internet
 
@@ -77,6 +112,16 @@ homegrown project grant shop ben developer
 | `admin` | Also manage members and tokens, and delete the project |
 
 For CI, `homegrown machine add NAME --project shop` prints a token. With it in the variable `HOMEGROWN_TOKEN`, all commands act on the garden in that role. `homegrown audit` shows who changed what.
+
+## When servers are lost
+
+A garden with three or more servers continues by itself when one fails. If most servers of the control plane are gone for good, run this on one that is left:
+
+```bash
+sudo homegrown recover
+```
+
+It continues with the data of that server. Others that come back later join again by themselves.
 
 ## More
 
