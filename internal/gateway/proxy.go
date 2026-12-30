@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"homegrown.tech/internal/garden"
+	"homegrown.tech/ui"
 )
 
 const (
@@ -117,9 +118,7 @@ func (t *table) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Only the API for people. The one for servers has another path, and
 		// this gateway does not show its certificate either.
 		m := http.NewServeMux() // also resolves paths like /api/../
-		m.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
-			http.Error(w, "This is a Homegrown garden. Sign in with: homegrown login "+host, http.StatusNotFound)
-		})
+		m.Handle("/", ui.Handler())
 		m.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 			t.pass(w, r, &target{scheme: "https", list: t.api()})
 		})

@@ -1,10 +1,15 @@
 GOLANGCI_LINT = golangci/golangci-lint:v2.16.0
 GORELEASER = goreleaser/goreleaser:v2.20.7
+NODE = node:24-alpine
 SHELLCHECK = koalaman/shellcheck:v0.11.0
 ACTIONLINT = github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 
 # Run a tool from its image as the current user, so it leaves no root-owned files.
 IN_DOCKER = docker run --rm -u $(shell id -u):$(shell id -g) -e HOME=/tmp -v $(CURDIR):/src -w /src
+
+# The web interface becomes a part of the program.
+ui:
+	$(IN_DOCKER) $(NODE) sh -c "cd ui && npm ci --no-fund --no-audit && npm run build"
 
 build:
 	go build -o bin/homegrown ./cmd/homegrown
@@ -19,15 +24,15 @@ lint:
 	for p in prototypes/*/; do (cd $$p && GOOS=linux go vet ./...) || exit 1; done
 
 # Build all release files into dist/ without publishing anything.
-snapshot:
+snapshot: ui
 	$(IN_DOCKER) $(GORELEASER) release --clean --snapshot
 
 # Same for the tag that is checked out. The release workflow uploads the files.
-dist:
+dist: ui
 	$(IN_DOCKER) $(GORELEASER) release --clean --skip=publish
 
 # Check commit messages locally before CI does.
 setup:
 	git config core.hooksPath .githooks
 
-.PHONY: build test lint snapshot dist setup
+.PHONY: ui build test lint snapshot dist setup

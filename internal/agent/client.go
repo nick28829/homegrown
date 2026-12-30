@@ -43,6 +43,16 @@ func SignedOut(err error) bool {
 	return errors.As(err, &e) && e.code == http.StatusUnauthorized
 }
 
+// Answer returns what the garden said to a request that failed, or false if it
+// did not answer.
+func Answer(err error) (code int, e garden.Error, ok bool) {
+	var a *apiError
+	if !errors.As(err, &a) {
+		return 0, e, false
+	}
+	return a.code, garden.Error{Error: a.text, Need: a.need}, true
+}
+
 // NeedsCode reports whether signing in also needs the code of an app.
 func NeedsCode(err error) bool {
 	var e *apiError

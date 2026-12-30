@@ -39,6 +39,7 @@ Apps:
 People and projects:
   homegrown login DOMAIN    sign in from anywhere, also with an invitation
   homegrown logout          sign out
+  homegrown ui              open the web interface without a domain
   homegrown factor          turn codes of an authenticator app on or off
   homegrown whoami          show who you are and what you may do
   homegrown project         add, remove, list, grant or revoke
@@ -92,7 +93,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		"remove": c.remove, "window": c.window, "reset": c.reset, "agent": c.agent,
 		"deploy": c.deploy, "apps": c.apps, "logs": c.logs, "delete": c.undeploy,
 		"login": c.signIn, "logout": c.signOut, "whoami": c.whoami, "user": c.user, "project": c.project,
-		"machine": c.machine, "audit": c.audit, "secret": c.secret, "run": c.run, "volume": c.volume, "factor": c.factor, "recover": c.recover, "registry": c.registry, "gateway": c.gateway, "domain": c.domain,
+		"machine": c.machine, "audit": c.audit, "secret": c.secret, "run": c.run, "volume": c.volume, "ui": c.ui, "factor": c.factor, "recover": c.recover, "registry": c.registry, "gateway": c.gateway, "domain": c.domain,
 		"cleanup":   c.cleanup, // for the package
 		"version":   func(context.Context, []string) error { return c.print("homegrown %s\n", version) },
 		"--version": func(context.Context, []string) error { return c.print("homegrown %s\n", version) },
