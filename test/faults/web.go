@@ -311,8 +311,8 @@ func people(w *world) {
 	w.record(cloud, one)
 	ok(anna, "domain", cloud)
 	w.within("the garden's domain works", 90*time.Second, func() bool {
-		_, err := w.visit(cloud, one)
-		return err != nil && strings.Contains(err.Error(), "404") // there is no page yet
+		_, err := w.visit(cloud, one) // the web interface
+		return err == nil
 	})
 	// The programs of the test do not trust the test authority by default.
 	must(os.WriteFile("/etc/netns/"+w.ns("ben")+"/roots.pem", mustRead(w.roots()), 0o644))
