@@ -93,23 +93,23 @@ func (r *runtime) List(ctx context.Context) ([]string, error) {
 	return ids, err
 }
 
-func (r *runtime) Fetch(ctx context.Context, spec garden.Spec) error {
+func (r *runtime) Fetch(ctx context.Context, image string, login *garden.Registry) error {
 	ctx = space(ctx)
 	r.mu.Lock()
-	one := r.fetch[spec.Pinned]
+	one := r.fetch[image]
 	if one == nil {
 		one = &sync.Mutex{}
-		r.fetch[spec.Pinned] = one
+		r.fetch[image] = one
 	}
 	r.mu.Unlock()
 	one.Lock()
 	defer one.Unlock()
-	if img, err := r.client.GetImage(ctx, spec.Pinned); err == nil {
+	if img, err := r.client.GetImage(ctx, image); err == nil {
 		if ok, err := img.IsUnpacked(ctx, snapshotter); err == nil && ok {
 			return nil
 		}
 	}
-	_, err := r.client.Pull(ctx, spec.Pinned, containerd.WithPullUnpack, containerd.WithPullSnapshotter(snapshotter))
+	_, err := r.client.Pull(ctx, image, containerd.WithResolver(resolver(login)), containerd.WithPullUnpack, containerd.WithPullSnapshotter(snapshotter))
 	return err
 }
 
@@ -169,11 +169,6 @@ func (r *runtime) Start(ctx context.Context, c Container) error {
 			Destination: "/etc/" + name, Type: "bind", Source: file, Options: []string{"rbind", "ro", "nosuid", "nodev", "noexec"},
 		})
 	}
-	var env []string
-	for k, v := range c.Spec.Env {
-		env = append(env, k+"="+v)
-	}
-	slices.Sort(env)
 	users := []specs.LinuxIDMapping{{ContainerID: 0, HostID: uint32(firstUser + c.Slot*usersPerSlot), Size: usersPerSlot}}
 	memory := uint64(c.Spec.MemoryMB) << 20
 	image := oci.WithImageConfig(img)
@@ -181,7 +176,7 @@ func (r *runtime) Start(ctx context.Context, c Container) error {
 		image = withCommand(img, c.Spec.Command)
 	}
 	opts := []oci.SpecOpts{
-		image, somePath, oci.WithHostname(c.App), oci.WithEnv(env), oci.WithMounts(mounts),
+		image, somePath, oci.WithHostname(c.App), oci.WithEnv(c.Env), oci.WithMounts(mounts),
 		oci.WithUserNamespace(users, users),
 		oci.WithCapabilities(capabilities), oci.WithNoNewPrivileges,
 		oci.WithMemoryLimit(memory), oci.WithMemorySwap(int64(memory)), oci.WithPidsLimit(4096),

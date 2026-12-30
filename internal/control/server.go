@@ -40,6 +40,10 @@ type Config struct {
 	Name      string // of this server
 	// Logs reads the output of a container on any server.
 	Logs func(ctx context.Context, r garden.Replica) (string, error)
+	// VaultFile holds the key for secrets, and FetchKey asks other servers of
+	// the control plane for it.
+	VaultFile string
+	FetchKey  func(ctx context.Context) ([]byte, error)
 }
 
 type Server struct {
@@ -50,6 +54,7 @@ type Server struct {
 
 	attempts attempts // to sign in
 	cleaned  time.Time
+	vault    vault
 }
 
 // Self describes this server as a member with a vote.
@@ -191,10 +196,16 @@ func (s *Server) controller(ctx context.Context) {
 			return
 		case <-time.After(2 * time.Second):
 		}
+		c, cancel := context.WithTimeout(ctx, 10*time.Second)
+		if s.Started() {
+			if err := s.unlock(c); err != nil && ctx.Err() == nil {
+				log.Printf("control: %v", err)
+			}
+		}
 		if !s.isLeader() {
+			cancel()
 			continue
 		}
-		c, cancel := context.WithTimeout(ctx, 10*time.Second)
 		if err := s.reconcile(c); err != nil {
 			log.Printf("control: %v", err)
 		}

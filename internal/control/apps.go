@@ -27,7 +27,8 @@ const (
 // Images looks images up in their registry.
 type Images interface {
 	// Find returns the image by its content and the architectures it runs on.
-	Find(ctx context.Context, image string) (pinned string, archs []string, err error)
+	// The login may be nil.
+	Find(ctx context.Context, image string, login *garden.Registry) (pinned string, archs []string, err error)
 }
 
 func (s *Server) apps(ctx context.Context) (apps, error) {
@@ -214,8 +215,11 @@ func (s *Server) deploy(ctx context.Context, by actor, app garden.App) error {
 	} else if err != nil {
 		return err
 	}
-	var err error
-	app.Spec.Pinned, app.Spec.Archs, err = s.cfg.Images.Find(ctx, app.Spec.Image)
+	login, err := s.registry(ctx, app.Project, app.Spec.Image)
+	if err != nil {
+		return err
+	}
+	app.Spec.Pinned, app.Spec.Archs, err = s.cfg.Images.Find(ctx, app.Spec.Image, login)
 	if err != nil {
 		return failure{400, fmt.Sprintf("the image %s cannot be used: %v", app.Spec.Image, err)}
 	}
@@ -232,6 +236,11 @@ func (s *Server) deploy(ctx context.Context, by actor, app garden.App) error {
 		if err != nil {
 			return err
 		}
+		secrets, err := s.refer(ctx, &app)
+		if err != nil {
+			return err
+		}
+		cmps = append(cmps, secrets...)
 		ops = append(ops, put(key, app))
 		// Deploying a version again that did not work gives it another chance.
 		var state garden.AppState

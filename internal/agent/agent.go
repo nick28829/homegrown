@@ -33,6 +33,7 @@ const (
 	fileView      = "view.json"
 	fileAddresses = "addresses.json"
 	fileBootstrap = "bootstrap.json"
+	fileVault     = "secrets.key"
 	dirEtcd       = "etcd"
 	dirContainers = "containers"
 	dirCerts      = "certificates"
@@ -115,7 +116,7 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	defer closeAPI()
 	a.work = workload.New(cfg.Host.Runtime, a.id.ID, a.file(dirContainers), workload.Delays{})
-	a.work.Set(a.view.Settings.Range, a.view.Replicas, a.view.Endpoints)
+	a.work.Set(a.view)
 	go a.work.Run(ctx)
 	a.gate = gateway.New(gateway.Config{
 		ID: a.id.ID, Dir: a.file(dirCerts), Garden: pki.Fingerprint(a.tls.Root), Authority: cfg.Host.Authority,
@@ -206,6 +207,11 @@ func (a *Agent) runControl(ctx context.Context) {
 		ID: a.id.ID, Name: a.id.Name, Logs: a.logs, Dir: a.file(dirEtcd), Range: a.view.Settings.Range, Images: a.cfg.Host.Images,
 		CertFile: a.file(fileCert), KeyFile: a.file(fileKey), RootFile: a.file(fileRoot),
 		Addresses: func() []netip.Addr { return system.Addresses(network.Device) },
+		VaultFile: a.file(fileVault),
+		FetchKey: func(ctx context.Context) (key []byte, err error) {
+			err = a.http.call(ctx, a.others(), "GET", "/v1/key", nil, &key)
+			return key, err
+		},
 	}
 	if boot == nil {
 		cfg.Members = a.view.Members
@@ -277,7 +283,7 @@ func (a *Agent) serving() *control.Server {
 
 func (a *Agent) report(ctx context.Context) {
 	a.mu.Lock()
-	ready := a.control != nil && a.control.Started()
+	ready := a.control != nil && a.control.Ready()
 	a.mu.Unlock()
 	r := garden.Report{
 		Version: a.cfg.Version, OS: system.OSRelease("PRETTY_NAME"), Kernel: system.Kernel(),
@@ -297,9 +303,9 @@ func (a *Agent) report(ctx context.Context) {
 				log.Print("this server was removed from the garden. Use homegrown reset to use it for something else")
 			}
 			a.removed, a.current = true, true
-			r := a.view.Settings.Range
+			left := garden.View{Settings: a.view.Settings}
 			a.mu.Unlock()
-			a.work.Set(r, nil, nil) // others run its containers
+			a.work.Set(left) // others run its containers
 			a.gate.Set(garden.View{}, true)
 			return
 		}
@@ -330,7 +336,7 @@ func (a *Agent) apply(v garden.View) {
 		}
 	}
 	a.view, a.current = v, true
-	a.work.Set(v.Settings.Range, v.Replicas, v.Endpoints)
+	a.work.Set(v)
 	a.gate.Set(v, true)
 	self, _ := v.Node(a.id.ID)
 	if err := a.net.SetPeers(self.Public, v.Peers()); err != nil {
@@ -338,21 +344,29 @@ func (a *Agent) apply(v garden.View) {
 	}
 }
 
+func (a *Agent) address(id int) netip.AddrPort {
+	return netip.AddrPortFrom(network.Address(a.view.Settings.Range, id), garden.Port)
+}
+
 // endpoints lists the servers of the control plane, this one first.
 func (a *Agent) endpoints() []netip.AddrPort {
-	own := a.serving() != nil
+	all := a.others()
+	if a.serving() != nil {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		all = append([]netip.AddrPort{a.address(a.id.ID)}, all...)
+	}
+	return all
+}
+
+// others lists the other servers of the control plane.
+func (a *Agent) others() []netip.AddrPort {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	address := func(id int) netip.AddrPort {
-		return netip.AddrPortFrom(network.Address(a.view.Settings.Range, id), garden.Port)
-	}
 	var all []netip.AddrPort
-	if own {
-		all = append(all, address(a.id.ID))
-	}
 	for _, m := range a.view.Members {
 		if m.ID != a.id.ID && !m.Learner {
-			all = append(all, address(m.ID))
+			all = append(all, a.address(m.ID))
 		}
 	}
 	return all

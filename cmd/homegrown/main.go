@@ -31,6 +31,8 @@ Apps:
   homegrown apps            show all apps and their containers
   homegrown logs CONTAINER  show the last output of a container
   homegrown delete NAME     delete an app
+  homegrown secret          set, remove or list passwords and keys for apps
+  homegrown registry        login, logout or list for private images
 
 People and projects:
   homegrown login DOMAIN    sign in from anywhere, also with an invitation
@@ -85,7 +87,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		"remove": c.remove, "window": c.window, "reset": c.reset, "agent": c.agent,
 		"deploy": c.deploy, "apps": c.apps, "logs": c.logs, "delete": c.undeploy,
 		"login": c.signIn, "logout": c.signOut, "whoami": c.whoami, "user": c.user, "project": c.project,
-		"machine": c.machine, "audit": c.audit, "gateway": c.gateway, "domain": c.domain,
+		"machine": c.machine, "audit": c.audit, "secret": c.secret, "registry": c.registry, "gateway": c.gateway, "domain": c.domain,
 		"cleanup":   c.cleanup, // for the package
 		"version":   func(context.Context, []string) error { return c.print("homegrown %s\n", version) },
 		"--version": func(context.Context, []string) error { return c.print("homegrown %s\n", version) },

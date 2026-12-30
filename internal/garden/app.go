@@ -26,8 +26,10 @@ type Spec struct {
 	Archs   []string // that the image exists for
 	Command []string `json:",omitempty"` // instead of the image's own
 	Env     map[string]string
-	Port    int    `json:",omitempty"` // that the app listens on
-	Health  string `json:",omitempty"` // path that must answer with a 2xx or 3xx status
+	// Secrets become variables as well. The keys are their names.
+	Secrets map[string]SecretRef `json:",omitempty"`
+	Port    int                  `json:",omitempty"` // that the app listens on
+	Health  string               `json:",omitempty"` // path that must answer with a 2xx or 3xx status
 	// MemoryMB is reserved for each container, which cannot use more.
 	MemoryMB int
 	// CPU limits a container, in thousandths of a core. 0 means no limit.
@@ -106,6 +108,17 @@ func (a App) Check() error {
 		}
 		if strings.ContainsRune(v, 0) {
 			return fmt.Errorf("the variable %s contains a null byte", k)
+		}
+	}
+	for k, r := range s.Secrets {
+		if !envName.MatchString(k) {
+			return fmt.Errorf("%q is not a valid name for a variable", k)
+		}
+		if _, ok := s.Env[k]; ok {
+			return fmt.Errorf("the variable %s is there twice", k)
+		}
+		if err := CheckName(r.Name); err != nil {
+			return fmt.Errorf("secret: %w", err)
 		}
 	}
 	return nil

@@ -204,6 +204,9 @@ func (s *Server) report(ctx context.Context, id int, certHash string, p garden.R
 	}
 	containers(&v, st, a, id)
 	routes(&v, st, a, id)
+	if err := s.confide(ctx, &v); err != nil {
+		return v, err
+	}
 	v.Reboot = st.Reboot != nil && st.Reboot.Ready && st.Reboot.Node == id && st.Reboot.BootID == p.BootID
 	return v, nil
 }

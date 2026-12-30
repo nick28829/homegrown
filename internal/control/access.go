@@ -418,7 +418,8 @@ func (s *Server) removeProject(ctx context.Context, by actor, name string) error
 	empty := absent(keyApps + name + "/").WithPrefix()
 	ok, err := s.change(ctx, garden.Change{By: by.name, Action: "remove project", Project: name},
 		[]clientv3.Cmp{present(keyProjects + name), empty},
-		clientv3.OpDelete(keyProjects+name), clientv3.OpDelete(keyMachines+name+"/", clientv3.WithPrefix()))
+		clientv3.OpDelete(keyProjects+name), clientv3.OpDelete(keyMachines+name+"/", clientv3.WithPrefix()),
+		clientv3.OpDelete(keySecrets+name+"/", clientv3.WithPrefix()), clientv3.OpDelete(keyRegistries+name+"/", clientv3.WithPrefix()))
 	if err != nil || ok {
 		return err
 	}

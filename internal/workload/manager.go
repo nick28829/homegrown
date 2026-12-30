@@ -29,6 +29,7 @@ type Container struct {
 	Gateway netip.Addr // the server itself, which also answers DNS queries
 	Dir     string     // for its files on the server
 	Log     string
+	Env     []string // all variables, sorted
 }
 
 // Runtime does the work on the server. Tests replace it.
@@ -38,7 +39,8 @@ type Runtime interface {
 	// Network allows connections within each project and no others.
 	Network(garden netip.Prefix, node int, all []garden.Endpoint) error
 	List(ctx context.Context) ([]string, error)
-	Fetch(ctx context.Context, spec garden.Spec) error
+	// Fetch loads an image. The login may be nil.
+	Fetch(ctx context.Context, image string, login *garden.Registry) error
 	Running(ctx context.Context, id string) (bool, error)
 	// Start replaces what an earlier container with this ID left behind.
 	Start(ctx context.Context, c Container) error
@@ -75,6 +77,7 @@ type Manager struct {
 
 	mu        sync.Mutex
 	garden    netip.Prefix
+	view      garden.View
 	wanted    map[string]garden.Replica
 	endpoints []garden.Endpoint
 	active    map[string]*worker
@@ -94,16 +97,16 @@ func New(run Runtime, node int, dir string, delays Delays) *Manager {
 }
 
 // Set tells what should run on this server and where all containers are.
-func (m *Manager) Set(r netip.Prefix, replicas []garden.Replica, endpoints []garden.Endpoint) {
+func (m *Manager) Set(v garden.View) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.garden = r
+	m.garden, m.view = v.Settings.Range, v
 	m.wanted = map[string]garden.Replica{}
-	for _, c := range replicas {
+	for _, c := range v.Replicas {
 		m.wanted[c.ID] = c
 	}
-	if !slices.Equal(m.endpoints, endpoints) {
-		m.endpoints, m.network = endpoints, false
+	if !slices.Equal(m.endpoints, v.Endpoints) {
+		m.endpoints, m.network = v.Endpoints, false
 	}
 }
 
@@ -354,6 +357,29 @@ func (w *worker) text() string {
 	return w.state.Message
 }
 
+// confidential returns a container's variables and the login for its image.
+func (m *Manager) confidential(r garden.Replica) (env []string, login *garden.Registry, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for k, v := range r.Spec.Env {
+		env = append(env, k+"="+v)
+	}
+	for k, ref := range r.Spec.Secrets {
+		v, ok := m.view.Secrets[garden.SecretKey(r.Project, ref)]
+		if !ok {
+			return nil, nil, fmt.Errorf("the secret %s is not available", ref.Name)
+		}
+		env = append(env, k+"="+v)
+	}
+	slices.Sort(env)
+	if host, err := garden.RegistryHost(r.Spec.Image); err == nil {
+		if l, ok := m.view.Registries[r.Project+"/"+host]; ok {
+			login = &l
+		}
+	}
+	return env, login, nil
+}
+
 // once starts the container if necessary and returns why it ended.
 func (w *worker) once(ctx context.Context) (string, error) {
 	run := w.m.run
@@ -362,9 +388,14 @@ func (w *worker) once(ctx context.Context) (string, error) {
 		return "", err
 	}
 	if !running {
+		c := w.c
+		var login *garden.Registry
+		if c.Env, login, err = w.m.confidential(c.Replica); err != nil {
+			return "", err
+		}
 		w.message("fetching the image")
 		fetch, cancel := context.WithTimeout(ctx, fetchLimit)
-		err := run.Fetch(fetch, w.c.Spec)
+		err := run.Fetch(fetch, c.Spec.Pinned, login)
 		cancel()
 		if err != nil {
 			return "", fmt.Errorf("the image cannot be fetched: %w", err)
@@ -373,7 +404,7 @@ func (w *worker) once(ctx context.Context) (string, error) {
 			return "", err
 		}
 		w.message("starting")
-		if err := run.Start(ctx, w.c); err != nil {
+		if err := run.Start(ctx, c); err != nil {
 			return "", fmt.Errorf("it cannot start: %w", err)
 		}
 	}

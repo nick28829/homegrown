@@ -86,6 +86,13 @@ func (s *Server) Nodes() http.Handler {
 		}
 		return s.certs(r.Context(), id, hash, q)
 	}))
+	m.HandleFunc("GET /v1/key", handle(func(r *http.Request) (any, error) {
+		id, hash, err := caller(r)
+		if err != nil {
+			return nil, err
+		}
+		return s.shareKey(r.Context(), id, hash)
+	}))
 	m.HandleFunc("GET /v1/status", handle(func(r *http.Request) (any, error) {
 		id, hash, err := caller(r)
 		if err != nil {

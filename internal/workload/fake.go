@@ -40,7 +40,7 @@ func (f Fake) List(context.Context) ([]string, error) {
 	return ids, err
 }
 
-func (f Fake) Fetch(ctx context.Context, _ garden.Spec) error {
+func (f Fake) Fetch(ctx context.Context, _ string, _ *garden.Registry) error {
 	pause(ctx, time.Second)
 	return ctx.Err()
 }
@@ -54,7 +54,7 @@ func (f Fake) Running(_ context.Context, id string) (bool, error) {
 }
 
 func (f Fake) Start(_ context.Context, c Container) error {
-	return os.WriteFile(f.file(c.ID), []byte(f.BootID()), 0o600)
+	return errors.Join(os.WriteFile(c.Log, []byte(strings.Join(c.Env, "\n")+"\n"), 0o600), os.WriteFile(f.file(c.ID), []byte(f.BootID()), 0o600))
 }
 
 func (f Fake) Wait(ctx context.Context, id string) (string, error) {
@@ -134,6 +134,6 @@ func (f Fake) Check(_ context.Context, c Container) error {
 }
 
 // Find accepts every image.
-func (f Fake) Find(_ context.Context, image string) (string, []string, error) {
+func (f Fake) Find(_ context.Context, image string, _ *garden.Registry) (string, []string, error) {
 	return image, []string{"amd64", "arm64"}, nil
 }

@@ -26,6 +26,20 @@ func (v variables) Set(s string) error {
 	return nil
 }
 
+// secretRefs collects repeated --secret options.
+type secretRefs map[string]garden.SecretRef
+
+func (r secretRefs) String() string { return "" }
+
+func (r secretRefs) Set(s string) error {
+	variable, name, ok := strings.Cut(s, "=")
+	if !ok {
+		return errors.New("use VARIABLE=SECRET, with the name of a secret and not its value")
+	}
+	r[variable] = garden.SecretRef{Name: name}
+	return nil
+}
+
 // names collects repeated --domain options.
 type names []string
 
@@ -50,7 +64,7 @@ func (c *cli) deploy(ctx context.Context, args []string) error {
 		}
 	}
 	f := flag.NewFlagSet("deploy", flag.ContinueOnError)
-	a := garden.App{Spec: garden.Spec{Env: variables{}, Command: command}}
+	a := garden.App{Spec: garden.Spec{Env: variables{}, Secrets: secretRefs{}, Command: command}}
 	f.StringVar(&a.Project, "project", "default", "containers only reach others of the same project")
 	f.StringVar(&a.Spec.Image, "image", "", "for example nginx:1.29 or ghcr.io/acme/shop:1.4.2")
 	f.IntVar(&a.Replicas, "replicas", 1, "how many containers run")
@@ -59,6 +73,7 @@ func (c *cli) deploy(ctx context.Context, args []string) error {
 	f.IntVar(&a.Spec.MemoryMB, "memory", 256, "memory for each container in MB")
 	f.IntVar(&a.Spec.CPU, "cpu", 0, "limit for each container in thousandths of a core, 0 for none")
 	f.Var(variables(a.Spec.Env), "env", "variable as NAME=VALUE, can be repeated")
+	f.Var(secretRefs(a.Spec.Secrets), "secret", "variable with a secret as VARIABLE=SECRET, can be repeated. See: homegrown secret")
 	f.Var((*names)(&a.Domains), "domain", "where the internet reaches the app, for example shop.example.com, can be repeated")
 	rest, err := c.flags(f, args, 1, "deploy NAME --image IMAGE [options] [-- COMMAND]")
 	if err != nil {

@@ -21,7 +21,7 @@ type testRuntime struct {
 	sick    atomic.Bool
 }
 
-func (r *testRuntime) Fetch(context.Context, garden.Spec) error { return nil }
+func (r *testRuntime) Fetch(context.Context, string, *garden.Registry) error { return nil }
 
 func (r *testRuntime) Start(ctx context.Context, c Container) error {
 	r.started.Add(1)
@@ -78,7 +78,7 @@ func ready(m *Manager, count int) func() bool {
 
 func TestLifeOfContainers(t *testing.T) {
 	m, r, stop := newTest(t)
-	m.Set(private, []garden.Replica{replica("a", 10), replica("b", 11)}, nil)
+	m.Set(garden.View{Settings: garden.Settings{Range: private}, Replicas: []garden.Replica{replica("a", 10), replica("b", 11)}, Endpoints: nil})
 	until(t, "both work", ready(m, 2))
 	if b, err := m.Logs("a", 100); err != nil || string(b) != "hello\n" {
 		t.Errorf("logs: %q, %v", b, err)
@@ -104,7 +104,7 @@ func TestLifeOfContainers(t *testing.T) {
 	before := r.started.Load()
 	m, _, stop = startTest(t, r, m.dir)
 	defer stop()
-	m.Set(private, []garden.Replica{replica("a", 10)}, nil)
+	m.Set(garden.View{Settings: garden.Settings{Range: private}, Replicas: []garden.Replica{replica("a", 10)}, Endpoints: nil})
 	until(t, "only a is left", func() bool {
 		ids, _ := r.List(t.Context())
 		return ready(m, 1)() && len(ids) == 1
@@ -130,7 +130,7 @@ func TestNothingIsRemovedBeforeThePlanIsKnown(t *testing.T) {
 func TestSickContainer(t *testing.T) {
 	m, r, stop := newTest(t)
 	defer stop()
-	m.Set(private, []garden.Replica{replica("a", 10)}, nil)
+	m.Set(garden.View{Settings: garden.Settings{Range: private}, Replicas: []garden.Replica{replica("a", 10)}, Endpoints: nil})
 	until(t, "a works", ready(m, 1))
 	r.sick.Store(true)
 	until(t, "a is not ready", func() bool {
@@ -158,12 +158,12 @@ func TestRotate(t *testing.T) {
 func TestFindOnlyWithinProject(t *testing.T) {
 	m := New(nil, 1, "", Delays{})
 	at := func(s string) netip.Addr { return netip.MustParseAddr(s) }
-	m.Set(private, nil, []garden.Endpoint{
+	m.Set(garden.View{Settings: garden.Settings{Range: private}, Endpoints: []garden.Endpoint{
 		{Project: "p", App: "web", Address: at("10.90.1.10"), Ready: true},
 		{Project: "p", App: "db", Address: at("10.90.2.10"), Ready: true},
 		{Project: "p", App: "db", Address: at("10.90.3.10")},
 		{Project: "q", App: "other", Address: at("10.90.2.11"), Ready: true},
-	})
+	}})
 	if found, _, _ := m.Find(at("10.90.1.10"), "db"); len(found) != 1 || found[0] != at("10.90.2.10") {
 		t.Errorf("db: %v", found)
 	}
@@ -172,5 +172,27 @@ func TestFindOnlyWithinProject(t *testing.T) {
 	}
 	if _, _, known := m.Find(at("10.90.1.1"), "db"); known {
 		t.Error("strangers get answers")
+	}
+}
+
+func TestSecretsAndLogins(t *testing.T) {
+	m := New(nil, 1, t.TempDir(), Delays{})
+	r := replica("a", 10)
+	r.Spec.Image, r.Spec.Env = "ghcr.io/acme/shop:1", map[string]string{"B": "2"}
+	r.Spec.Secrets = map[string]garden.SecretRef{"A": {Name: "key", Version: "v1"}}
+	v := garden.View{Registries: map[string]garden.Registry{"other/ghcr.io": {User: "x"}}}
+	m.Set(v)
+	if _, _, err := m.confidential(r); err == nil {
+		t.Error("the container would start without its secret")
+	}
+	v.Secrets = map[string]string{"p/key@v1": "1", "other/key@v1": "wrong"}
+	m.Set(v)
+	env, login, err := m.confidential(r)
+	if err != nil || strings.Join(env, " ") != "A=1 B=2" || login != nil {
+		t.Errorf("%v %v %v", env, login, err)
+	}
+	v.Registries["p/ghcr.io"] = garden.Registry{User: "me"}
+	if _, login, _ = m.confidential(r); login == nil || login.User != "me" {
+		t.Errorf("login: %v", login)
 	}
 }

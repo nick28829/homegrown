@@ -139,6 +139,33 @@ func (s *Server) routes() []route {
 		{"GET /api/v1/projects/{project}/audit", admin, func(r *http.Request, _ actor) (any, error) {
 			return s.audit(r.Context(), r.PathValue("project"), limit(r))
 		}},
+		{"GET /api/v1/projects/{project}/secrets", viewer, func(r *http.Request, _ actor) (any, error) {
+			return s.secrets(r.Context(), r.PathValue("project"))
+		}},
+		{"PUT /api/v1/projects/{project}/secrets/{name}", develop, func(r *http.Request, by actor) (any, error) {
+			var value string
+			if err := body(r, &value); err != nil {
+				return nil, err
+			}
+			return nil, s.setSecret(r.Context(), by, r.PathValue("project"), r.PathValue("name"), value)
+		}},
+		{"DELETE /api/v1/projects/{project}/secrets/{name}", develop, func(r *http.Request, by actor) (any, error) {
+			return nil, s.removeSecret(r.Context(), by, r.PathValue("project"), r.PathValue("name"))
+		}},
+		{"GET /api/v1/projects/{project}/registries", viewer, func(r *http.Request, _ actor) (any, error) {
+			return s.registries(r.Context(), r.PathValue("project"))
+		}},
+		{"PUT /api/v1/projects/{project}/registries/{host}", develop, func(r *http.Request, by actor) (any, error) {
+			var v garden.Registry
+			if err := body(r, &v); err != nil {
+				return nil, err
+			}
+			v.Host = r.PathValue("host")
+			return nil, s.setRegistry(r.Context(), by, r.PathValue("project"), v)
+		}},
+		{"DELETE /api/v1/projects/{project}/registries/{host}", develop, func(r *http.Request, by actor) (any, error) {
+			return nil, s.removeRegistry(r.Context(), by, r.PathValue("project"), r.PathValue("host"))
+		}},
 
 		{"GET /api/v1/apps", signedIn, func(r *http.Request, by actor) (any, error) { return s.appStatus(r.Context(), by) }},
 		{"PUT /api/v1/projects/{project}/apps/{name}", develop, func(r *http.Request, by actor) (any, error) {

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -23,7 +24,7 @@ import (
 
 type anyImage struct{}
 
-func (anyImage) Find(_ context.Context, image string) (string, []string, error) {
+func (anyImage) Find(_ context.Context, image string, _ *garden.Registry) (string, []string, error) {
 	return image, []string{"amd64"}, nil
 }
 
@@ -50,6 +51,13 @@ func testServer(t *testing.T) *Server {
 		Addresses: func() []netip.Addr { return []netip.Addr{netip.MustParseAddr("5.0.0.1")} },
 		Logs:      func(context.Context, garden.Replica) (string, error) { return "output", nil },
 	}}
+	s.cfg.VaultFile = filepath.Join(t.TempDir(), "secrets.key")
+	for !s.isLeader() {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := s.unlock(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	return s
 }
 
@@ -123,7 +131,7 @@ func TestAccess(t *testing.T) {
 		people[role] = as(role, false)
 		root.must("PUT", "/api/v1/projects/shop/members/"+role, role, nil)
 	}
-	app := garden.App{Replicas: 1, Domains: []string{"shop.example.com"}, Spec: garden.Spec{Image: "x", Port: 80, MemoryMB: 64, Env: map[string]string{"PASSWORD": "secret"}}}
+	app := garden.App{Replicas: 1, Domains: []string{"shop.example.com"}, Spec: garden.Spec{Image: "x", Port: 80, MemoryMB: 64, Env: map[string]string{"PASSWORD": "hush-hush"}}}
 	people[develop].must("PUT", "/api/v1/projects/shop/apps/web", app, nil)
 
 	t.Run("every route", func(t *testing.T) {
@@ -142,7 +150,7 @@ func TestAccess(t *testing.T) {
 				path = strings.ReplaceAll(path, "{user}", "missing") // keep what the test needs
 			}
 			for _, project := range []string{"shop", "bank"} {
-				p := strings.NewReplacer("{project}", project, "{name}", "missing", "{user}", "missing", "{id}", "missing").Replace(path)
+				p := strings.NewReplacer("{project}", project, "{name}", "missing", "{user}", "missing", "{id}", "missing", "{host}", "missing").Replace(path)
 				if method == "DELETE" && p == "/api/v1/projects/"+project || strings.HasSuffix(p, "logout") {
 					continue // tested below
 				}
@@ -162,7 +170,7 @@ func TestAccess(t *testing.T) {
 	})
 
 	t.Run("secrets are hidden", func(t *testing.T) {
-		for name, want := range map[string]string{viewer: hidden, develop: "secret"} {
+		for name, want := range map[string]string{viewer: hidden, develop: "hush-hush"} {
 			var all []garden.AppStatus
 			people[name].must("GET", "/api/v1/apps", nil, &all)
 			if len(all) != 1 || all[0].Spec.Env["PASSWORD"] != want {
@@ -247,6 +255,8 @@ func TestAccess(t *testing.T) {
 		}
 	})
 
+	t.Run("stored secrets", func(t *testing.T) { testSecrets(t, s, people) })
+
 	t.Run("sessions", func(t *testing.T) {
 		login := func(name, password string) (person, int) {
 			var v garden.Session
@@ -325,7 +335,7 @@ func TestAccess(t *testing.T) {
 				t.Errorf("the log lacks %s", want)
 			}
 		}
-		for _, secret := range []string{password, "secret"} {
+		for _, secret := range []string{password, "hush-hush", "-value"} {
 			if strings.Contains(string(text), secret) {
 				t.Error("the log contains secrets")
 			}

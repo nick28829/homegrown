@@ -78,6 +78,10 @@ type View struct {
 	Endpoints []Endpoint // all containers of the garden
 	Gateways  []int      `json:",omitempty"` // servers that accept traffic from the internet
 	Routes    []Route    `json:",omitempty"` // only for gateways
+	// Secrets and Registries are those that this server's containers need,
+	// by SecretKey and by project/host.
+	Secrets    map[string]string   `json:",omitempty"`
+	Registries map[string]Registry `json:",omitempty"`
 }
 
 // Reboot is the permission of one server to restart.
