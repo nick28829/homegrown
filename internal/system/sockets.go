@@ -1,6 +1,7 @@
 package system
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -51,8 +52,6 @@ func (s *Sockets) take(name string) *os.File {
 	return f
 }
 
-type filer interface{ File() (*os.File, error) }
-
 // Listen opens a TCP port, or continues with the one from before the restart.
 func (s *Sockets) Listen(name, address string) (net.Listener, error) {
 	if f := s.take(name); f != nil {
@@ -65,7 +64,7 @@ func (s *Sockets) Listen(name, address string) (net.Listener, error) {
 	}
 	l, err := net.Listen("tcp", address)
 	if err == nil {
-		keep(name, l.(filer))
+		keep(name, l.(syscall.Conn))
 	}
 	return l, err
 }
@@ -82,7 +81,7 @@ func (s *Sockets) ListenPacket(name, address string) (net.PacketConn, error) {
 	}
 	c, err := net.ListenPacket("udp", address)
 	if err == nil {
-		keep(name, c.(filer))
+		keep(name, c.(syscall.Conn))
 	}
 	return c, err
 }
@@ -97,13 +96,16 @@ func (s *Sockets) Forget(name string) {
 }
 
 // keep fails without systemd, or with an old one. Then a restart is noticed.
-func keep(name string, l filer) {
-	f, err := l.File()
-	if err != nil {
-		return
+// It must not use File().Fd(), which makes the socket block for everyone.
+func keep(name string, l syscall.Conn) {
+	c, err := l.SyscallConn()
+	if err == nil {
+		failed := c.Control(func(fd uintptr) {
+			err = notify("FDSTORE=1\nFDPOLL=0\nFDNAME="+name, int(fd)) //nolint:gosec // file descriptors are small
+		})
+		err = errors.Join(err, failed)
 	}
-	defer func() { _ = f.Close() }()
-	if err := notify("FDSTORE=1\nFDPOLL=0\nFDNAME="+name, int(f.Fd())); err != nil { //nolint:gosec // file descriptors are small
+	if err != nil {
 		log.Printf("%s is not kept during restarts: %v", name, err)
 	}
 }

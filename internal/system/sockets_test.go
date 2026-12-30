@@ -97,3 +97,42 @@ func TestSocketsSurviveARestart(t *testing.T) {
 		t.Errorf("%q %v", text[:n], err)
 	}
 }
+
+// Handing a socket to systemd must not make it block, or the agent would only
+// stop once somebody connects.
+func TestQuietSocketsClose(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "hg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	path := filepath.Join(dir, "notify")
+	systemd, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: path, Net: "unixgram"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = systemd.Close() }()
+	t.Setenv("NOTIFY_SOCKET", path)
+	s := KeptSockets()
+	l, err := s.Listen("web", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.ListenPacket("dns", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{}, 2)
+	go func() { _, _ = l.Accept(); done <- struct{}{} }()
+	go func() { _, _, _ = p.ReadFrom(make([]byte, 10)); done <- struct{}{} }()
+	time.Sleep(100 * time.Millisecond) // both wait now
+	go func() { _ = l.Close(); done <- struct{}{} }()
+	go func() { _ = p.Close(); done <- struct{}{} }()
+	for range 4 {
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("a socket does not close")
+		}
+	}
+}

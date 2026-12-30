@@ -220,6 +220,8 @@ func (n *node) stopAgent(s syscall.Signal) {
 	select {
 	case <-n.exited:
 	case <-time.After(20 * time.Second):
+		_ = n.agent.Process.Signal(syscall.SIGQUIT) // writes to the log what it is doing
+		time.Sleep(time.Second)
 		n.w.fail("%s: the agent does not stop", n.name)
 		_ = n.agent.Process.Kill()
 	}
