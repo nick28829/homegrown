@@ -120,8 +120,10 @@ func Run(ctx context.Context, cfg Config) error {
 	a.work.Volumes = a.file(dirVolumes)
 	a.work.Set(a.view)
 	go a.work.Run(ctx)
+	sockets := system.KeptSockets()
 	a.gate = gateway.New(gateway.Config{
-		ID: a.id.ID, Dir: a.file(dirCerts), Garden: pki.Fingerprint(a.tls.Root), Authority: cfg.Host.Authority,
+		Sockets: sockets,
+		ID:      a.id.ID, Dir: a.file(dirCerts), Garden: pki.Fingerprint(a.tls.Root), Authority: cfg.Host.Authority,
 		API: a.endpoints, TLS: a.tls.Stranger(),
 		Certs: func(ctx context.Context, q garden.CertRequest) (r garden.CertResponse, err error) {
 			err = a.http.call(ctx, a.endpoints(), "POST", "/v1/certs", q, &r)
@@ -132,7 +134,7 @@ func Run(ctx context.Context, cfg Config) error {
 	gateDone := make(chan struct{})
 	go func() { a.gate.Run(ctx); close(gateDone) }()
 	defer func() { <-gateDone }() // requests in progress
-	go a.dns(ctx, network.Address(a.view.Settings.Range, a.id.ID))
+	go a.dns(ctx, network.Address(a.view.Settings.Range, a.id.ID), sockets)
 	for {
 		a.runControl(ctx)
 		a.report(ctx)
@@ -150,9 +152,9 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 }
 
-func (a *Agent) dns(ctx context.Context, address netip.Addr) {
+func (a *Agent) dns(ctx context.Context, address netip.Addr, sockets *system.Sockets) {
 	for ctx.Err() == nil {
-		if err := a.work.ServeDNS(ctx, address); err != nil {
+		if err := a.work.ServeDNS(ctx, address, sockets); err != nil {
 			log.Printf("DNS: %v", err)
 		}
 		select {

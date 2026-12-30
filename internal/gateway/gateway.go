@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"homegrown.tech/internal/garden"
+	"homegrown.tech/internal/system"
 )
 
 type Config struct {
@@ -35,6 +36,8 @@ type Config struct {
 	TLS *tls.Config
 	// Authority issues the certificates. It is Let's Encrypt if empty.
 	Authority Authority
+	// Sockets stay open while the agent restarts.
+	Sockets *system.Sockets
 }
 
 // Authority is an ACME server.
@@ -88,6 +91,7 @@ func (m *Manager) Report() *garden.GatewayState {
 // Run works until the context ends and requests in progress are done.
 func (m *Manager) Run(ctx context.Context) {
 	var stop func()
+	released := false
 	for {
 		m.mu.Lock()
 		wanted, known, view := m.wanted, m.known, m.view
@@ -112,6 +116,7 @@ func (m *Manager) Run(ctx context.Context) {
 			m.mu.Lock()
 			m.running = false
 			m.mu.Unlock()
+			m.release()
 			stop()
 			stop = nil
 			log.Print("gateway: stopped")
@@ -121,6 +126,10 @@ func (m *Manager) Run(ctx context.Context) {
 			m.certs.step(ctx, view)
 		case !wanted && known:
 			m.certs.forget()
+			if !released { // it may have been a gateway before the restart
+				m.release()
+				released = true
+			}
 			// Private keys must not stay on a server that does not need them.
 			if err := os.RemoveAll(m.cfg.Dir); err != nil {
 				log.Printf("gateway: %v", err)
@@ -137,14 +146,25 @@ func (m *Manager) Run(ctx context.Context) {
 	}
 }
 
+const (
+	socketPlain  = "http"
+	socketSecure = "https"
+)
+
+// release closes the ports for good, also for the time after a restart.
+func (m *Manager) release() {
+	m.cfg.Sockets.Forget(socketPlain)
+	m.cfg.Sockets.Forget(socketSecure)
+}
+
 // listen opens the ports. The returned function closes them, and waits a
 // moment for requests in progress.
 func (m *Manager) listen() (func(), error) {
-	plain, err := net.Listen("tcp", ":80")
+	plain, err := m.cfg.Sockets.Listen(socketPlain, ":80")
 	if err != nil {
 		return nil, portError(err)
 	}
-	secure, err := net.Listen("tcp", ":443")
+	secure, err := m.cfg.Sockets.Listen(socketSecure, ":443")
 	if err != nil {
 		_ = plain.Close()
 		return nil, portError(err)
@@ -163,7 +183,7 @@ func (m *Manager) listen() (func(), error) {
 	go func() { _ = a.Serve(plain) }()
 	go func() { _ = b.ServeTLS(secure, "", "") }()
 	return func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second) // new ones wait for so long
 		defer cancel()
 		_ = a.Close()
 		if b.Shutdown(ctx) != nil {

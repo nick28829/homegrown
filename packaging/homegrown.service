@@ -10,6 +10,9 @@ StartLimitIntervalSec=0
 ExecStart=/usr/bin/homegrown agent
 Restart=always
 RestartSec=2
+# Keeps open ports during a restart, so that connections wait for it.
+NotifyAccess=main
+FileDescriptorStoreMax=16
 # The agent hands its part of the control plane over before it stops.
 TimeoutStopSec=30
 RuntimeDirectory=homegrown

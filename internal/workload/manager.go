@@ -87,6 +87,7 @@ type Manager struct {
 	dir    string
 	delays Delays
 
+	workers   sync.WaitGroup
 	mu        sync.Mutex
 	garden    netip.Prefix
 	view      garden.View
@@ -136,6 +137,7 @@ func (m *Manager) Report() ([]garden.ReplicaState, string) {
 
 // Run works until the context ends. Containers stay when it returns.
 func (m *Manager) Run(ctx context.Context) {
+	defer m.workers.Wait() // they may be in the middle of something
 	var checked time.Time
 	for {
 		if time.Since(checked) > m.delays.seconds(30) || m.failing() {
@@ -216,7 +218,7 @@ func (m *Manager) step(ctx context.Context) {
 		if m.active[id] == nil { // left over from an agent that was stopped
 			w := &worker{m: m, state: garden.ReplicaState{ID: id}, cancel: func() {}}
 			m.active[id] = w
-			go w.remove(ctx, false)
+			m.workers.Go(func() { w.remove(ctx, false) })
 		}
 	}
 	if time.Since(m.cleaned) > cleanEvery {
@@ -247,7 +249,7 @@ func (m *Manager) start(ctx context.Context, r garden.Replica) {
 		state: garden.ReplicaState{ID: r.ID, Slot: r.Slot, Message: "starting"},
 	}
 	m.active[r.ID] = w
-	go func() {
+	m.workers.Go(func() {
 		if r.Task {
 			w.runOnce(own)
 		} else {
@@ -256,7 +258,7 @@ func (m *Manager) start(ctx context.Context, r garden.Replica) {
 		if ctx.Err() == nil {
 			w.remove(ctx, true)
 		}
-	}()
+	})
 }
 
 // Logs returns the end of a container's output.

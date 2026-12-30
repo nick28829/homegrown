@@ -2,6 +2,7 @@ package workload
 
 import (
 	"context"
+	"errors"
 	"math/rand/v2"
 	"net"
 	"net/netip"
@@ -9,6 +10,8 @@ import (
 	"time"
 
 	"github.com/miekg/dns"
+
+	"homegrown.tech/internal/system"
 )
 
 // Domain is the end of the names of apps. Containers may leave it out.
@@ -17,19 +20,30 @@ const Domain = "internal"
 // ServeDNS answers the containers of this server until the context ends. An
 // app finds the others of its project by name. Other names go to the resolver
 // of the server.
-func (m *Manager) ServeDNS(ctx context.Context, address netip.Addr) error {
+func (m *Manager) ServeDNS(ctx context.Context, address netip.Addr, sockets *system.Sockets) error {
 	addr := netip.AddrPortFrom(address, 53).String()
 	h := dns.HandlerFunc(m.answer)
-	udp := &dns.Server{Addr: addr, Net: "udp", Handler: h}
-	tcp := &dns.Server{Addr: addr, Net: "tcp", Handler: h}
+	const nameUDP, nameTCP = "dns-udp", "dns-tcp"
+	packets, err := sockets.ListenPacket(nameUDP, addr)
+	if err != nil {
+		return err
+	}
+	streams, err := sockets.Listen(nameTCP, addr)
+	if err != nil {
+		sockets.Forget(nameUDP)
+		return errors.Join(err, packets.Close())
+	}
+	udp := &dns.Server{PacketConn: packets, Handler: h}
+	tcp := &dns.Server{Listener: streams, Handler: h}
 	done := make(chan error, 2)
 	for _, s := range []*dns.Server{udp, tcp} {
-		go func() { done <- s.ListenAndServe() }()
+		go func() { done <- s.ActivateAndServe() }()
 	}
-	var err error
 	select {
 	case <-ctx.Done():
 	case err = <-done:
+		sockets.Forget(nameUDP)
+		sockets.Forget(nameTCP)
 	}
 	_, _ = udp.Shutdown(), tcp.Shutdown() // fails for one that did not start
 	return err
