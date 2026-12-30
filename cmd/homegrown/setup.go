@@ -183,7 +183,9 @@ func (c *cli) reset(ctx context.Context, args []string) error {
 	if err := c.cleanup(ctx, nil); err != nil {
 		return err
 	}
-	_ = exec.CommandContext(ctx, "ip", "link", "del", network.Device).Run() // may not exist
+	// Either may not exist.
+	_ = exec.CommandContext(ctx, "ip", "link", "del", network.Device).Run()
+	_ = exec.CommandContext(ctx, "nft", "delete", "table", "ip", "homegrown").Run()
 	if err := agent.Reset(c.dir); err != nil {
 		return err
 	}
